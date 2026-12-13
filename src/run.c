@@ -38,7 +38,7 @@
 #include "log.h"
 #include "main.h"
 #include "nl.h"
-#include "whitelist.h"
+#include "reload.h"
 
 #include "bpf_skel.h"
 
@@ -486,7 +486,11 @@ static int free_conn_packet_buffers(int conns_fd) {
   return 0;
 }
 
-static inline int run_bpf(struct run_args* args, int lock_fd, const char* ifname, int ifindex) {
+static inline int run_bpf(struct run_args* args, const struct run_args* base, int lock_fd,
+                          int ifindex) {
+  const char* ifname = args->ifname;
+  struct reload job = RELOAD_INIT;
+  bool reload_requested = false;
   int retcode;
   struct mimic_bpf* skel = NULL;
   raii(closep) int epfd = -1, sfd = -1, timer = -1;
@@ -514,6 +518,15 @@ static inline int run_bpf(struct run_args* args, int lock_fd, const char* ifname
 
   struct ring_buffer* rb = NULL;
   struct handle_rb_event_ctx ctx = {.ifname = ifname};
+
+  // Block signals before attaching anything. signalfd will deliver them to
+  // the event loop even if they arrive during startup.
+  sigset_t mask;
+  sigemptyset(&mask);
+  sigaddset(&mask, SIGINT);
+  sigaddset(&mask, SIGTERM);
+  sigaddset(&mask, SIGHUP);
+  try2_e(sigprocmask(SIG_BLOCK, &mask, NULL), _("error setting signal mask: %s"), strret);
 
   skel = try2_p(mimic_bpf__open(), _("failed to open BPF program: %s"), strret);
 
@@ -602,15 +615,9 @@ static inline int run_bpf(struct run_args* args, int lock_fd, const char* ifname
   try2_e(epoll_ctl(epfd, EPOLL_CTL_ADD, rb_epfd, &ev), _("epoll_ctl error: %s"), strret);
 
   // Signal handler
-  sigset_t mask = {};
-  sigaddset(&mask, SIGINT);
-  sigaddset(&mask, SIGTERM);
   sfd = try2_e(signalfd(-1, &mask, SFD_NONBLOCK), _("error creating signalfd: %s"), strret);
   ev = (typeof(ev)){.events = EPOLLIN | EPOLLET, .data.fd = sfd};
   try2_e(epoll_ctl(epfd, EPOLL_CTL_ADD, sfd, &ev), _("epoll_ctl error: %s"), strret);
-
-  // Block default handler for signals of interest
-  try2_e(sigprocmask(SIG_SETMASK, &mask, NULL), _("error setting signal mask: %s"), strret);
 
   // Timer
   timer =
@@ -642,21 +649,34 @@ static inline int run_bpf(struct run_args* args, int lock_fd, const char* ifname
     int nfds = try2_e(epoll_wait(epfd, events, EPOLL_MAX_EVENTS, -1),
                       _("error waiting for epoll: %s"), strret);
 
+    bool reload_ready = false;
     for (int i = 0; i < nfds; i++) {
       if (events[i].data.fd == rb_epfd) {
         try2(ring_buffer__poll(rb, 0), _("failed to poll ring buffer '%s': %s"), "mimic_rb",
              strret);
 
       } else if (events[i].data.fd == sfd) {
-        struct signalfd_siginfo siginfo;
-        int len =
-          try2_e(read(sfd, &siginfo, sizeof(siginfo)), _("failed to read signalfd: %s"), strret);
-        if (len != sizeof(siginfo)) cleanup(-1, "len != sizeof(siginfo)");
-        if (siginfo.ssi_signo == SIGINT || siginfo.ssi_signo == SIGTERM) {
-          const char* sigstr = siginfo.ssi_signo == SIGINT ? "SIGINT" : "SIGTERM";
-          log_warn(_("%s received, exiting"), sigstr);
-          cleanup(0);
+        while (true) {
+          struct signalfd_siginfo siginfo;
+          ssize_t len = read(sfd, &siginfo, sizeof(siginfo));
+          if (len < 0 && errno == EAGAIN) break;
+          if (len < 0 && errno == EINTR) continue;
+          try2_e(len, _("failed to read signalfd: %s"), strret);
+          if (len != sizeof(siginfo)) cleanup(-EIO, _("short read from signalfd"));
+          if (siginfo.ssi_signo == SIGHUP) {
+            if (base->file)
+              reload_requested = true;
+            else
+              log_warn(_("ignoring SIGHUP without a configuration file (-F)"));
+          } else {
+            const char* sigstr = siginfo.ssi_signo == SIGINT ? "SIGINT" : "SIGTERM";
+            log_warn(_("%s received, exiting"), sigstr);
+            cleanup(0);
+          }
         }
+
+      } else if (events[i].data.fd == job.pipe_fd) {
+        reload_ready = true;
 
       } else if (events[i].data.fd == timer) {
         __u64 expirations;
@@ -671,12 +691,33 @@ static inline int run_bpf(struct run_args* args, int lock_fd, const char* ifname
         cleanup(-1, _("unknown fd: %d"), events[i].data.fd);
       }
     }
+
+    // Finish this batch before replacing the rtnetlink fd. Shutdown takes
+    // precedence, and any number of HUPs can queue one more read.
+    if (reload_ready) {
+      retcode = reload_finish(&job, &active, args, mimic_filters_fd, epfd, ifindex);
+      if (retcode < 0) {
+        log_error(_("configuration reload failed, keeping previous configuration"));
+      } else {
+        skel->bss->log_verbosity = log_verbosity;
+        log_info(_("configuration reloaded from %s"), base->file);
+      }
+      reload_destroy(&job);
+    }
+    if (reload_requested && !job.pid) {
+      reload_requested = false;
+      retcode = reload_start(&job, epfd, base);
+      if (retcode < 0) {
+        log_error(_("failed to start configuration reload: %s"), strerror(-retcode));
+        reload_destroy(&job);
+      }
+    }
   }
 
   retcode = 0;
 cleanup:
+  reload_destroy(&job);
   terminate_all_conns(mimic_conns_fd, ifname);
-  sigprocmask(SIG_SETMASK, NULL, NULL);
   if (tc_hook_created) tc_hook_cleanup(&tc_hook_egress, &tc_opts_egress);
 #ifdef MIMIC_USE_LIBXDP
   if (args->use_libxdp) {
@@ -755,7 +796,8 @@ int subcmd_run(struct run_args* args) {
   }
 
   struct run_args config raii(run_args_destroy) = {};
-  try(load_config(args, &config, true));
+  const struct run_args* base = args;
+  try(load_config(base, &config, true));
   args = &config;
   log_verbosity = args->verbosity;
 
@@ -783,7 +825,7 @@ int subcmd_run(struct run_args* args) {
     }
   }
 #endif
-  retcode = run_bpf(args, lock_fd, args->ifname, ifindex);
+  retcode = run_bpf(args, base, lock_fd, ifindex);
   close(lock_fd);
   unlink(lock_path);
   return retcode;
