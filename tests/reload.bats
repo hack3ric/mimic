@@ -72,6 +72,20 @@ reload() {
   kill -0 "$pid"
 }
 
+@test "show prints an unprefixed overview after a reload silences info logs" {
+  : >"$conf"
+  start_client -F "$conf"
+  wait_for grep -q 'Info.*Link Type:' "$log"
+
+  printf 'log.verbosity=error\nfilter=local=%s:1000\n' "$first" >"$conf"
+  kill -HUP "$pid"
+  wait_for has_filter "local=$first:1000"
+  local overview
+  overview=$(show_client -p)
+  [[ "$overview" == *"Link Type:"* && "$overview" != *"Info"* ]]
+  [[ $(<"$log") != *"configuration reloaded"* ]]
+}
+
 @test "SIGHUP replaces file settings and wildcards while keeping CLI rules and attachments" {
   printf 'padding=8\nfilter=local=%s:1000\n' "$first" >"$conf"
   start_client -F "$conf" -p3 -fremote="$second:2000"

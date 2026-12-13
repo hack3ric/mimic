@@ -110,7 +110,7 @@ int packet_buf_consume(struct packet_buf* buf, bool* consumed) {
   struct sockaddr_storage saddr, daddr;
   conn_tuple_to_addrs(&buf->conn, &saddr, &daddr);
 
-  if (log_verbosity >= LOG_DEBUG) {
+  if (log_enabled(LOG_DEBUG)) {
     char ip_str[INET6_ADDRSTRLEN];
     inet_ntop(ip_proto(&buf->conn.local), ip_buf(&buf->conn.local), ip_str, sizeof(ip_str));
     log_conn(LOG_DEBUG, &buf->conn, _("pktbuf_consume: trying to bind %s"), ip_str);

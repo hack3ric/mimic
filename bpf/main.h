@@ -82,6 +82,12 @@ static __always_inline struct conn_tuple gen_conn_key(QUARTET_DEF) {
   return key;
 }
 
+#define LOG_ALLOW_ERROR (log_verbosity >= LOG_ERROR)
+#define LOG_ALLOW_WARN (log_verbosity >= LOG_WARN)
+#define LOG_ALLOW_INFO (log_verbosity >= LOG_INFO)
+#define LOG_ALLOW_DEBUG (log_verbosity >= LOG_DEBUG)
+#define LOG_ALLOW_TRACE (log_verbosity >= LOG_TRACE)
+
 static void log_any(enum log_level level, enum log_type type, union log_info* info) {
   if (unlikely(!info)) return;
   if (log_verbosity < (int)level) return;

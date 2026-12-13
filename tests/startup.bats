@@ -49,6 +49,20 @@ add_egress_filter() {
   [ "$(egress_filters)" = "$before" ]
 }
 
+@test "quiet and verbose flags control the startup overview and address logs" {
+  ip -n "$ns" addr add 192.0.2.1/24 dev mstart0
+  local check=("${mimic[@]}" $MIMIC_TEST_EXTRA_ARGS -flocal=0.0.0.0:1234 --check)
+
+  run "${check[@]}" -q
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"check only, exiting"* && "$output" != *"Link Type:"* ]]
+
+  run "${check[@]}" -v
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Debug"*"interface IPv4 address: 192.0.2.1/24"* ]]
+  [[ "$output" == *"Info"*"Link Type:"* ]]
+}
+
 @test "check preserves an unrelated egress filter and removes only its own programs" {
   add_egress_filter 20
   "${mimic[@]}" $MIMIC_TEST_EXTRA_ARGS --check

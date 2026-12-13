@@ -55,7 +55,7 @@ extern const struct argp show_argp;
 int subcmd_run(struct run_args* args);
 
 int show_overview(int ifindex, enum link_type link_type, int whitelist_fd,
-                  struct filter_settings* gsettings, int log_verbosity);
+                  struct filter_settings* gsettings, bool as_log);
 int subcmd_show(struct show_args* args);
 
 struct lock_content {

@@ -115,7 +115,7 @@ int rtnl_get_addrs(unsigned int ifindex, struct ip_delta_list** ips) {
         if (rta->rta_type == IFA_ADDRESS || rta->rta_type == IFA_LOCAL) {
           struct in6_addr ip = ip_from_buf(ifa->ifa_family, RTA_DATA(rta));
           if (ips) try2(ip_delta_list_add(ips, false, ip));
-          if (log_verbosity >= LOG_DEBUG) {
+          if (log_enabled(LOG_DEBUG)) {
             char ip_buf[INET6_ADDRSTRLEN];
             ip_fmt(&ip, ip_buf);
             if (ifa->ifa_family == AF_INET) {
@@ -166,7 +166,7 @@ int rtnl_recv_addr_change(int sock, unsigned int ifindex, struct ip_delta_list**
       struct in6_addr* ip = ip_is_wildcard(&ifa_local_ip) ? &ifa_address_ip : &ifa_local_ip;
 
       if (ips) try2(ip_delta_list_add(ips, nlh->nlmsg_type == RTM_DELADDR, *ip));
-      if (log_verbosity >= LOG_DEBUG) {
+      if (log_enabled(LOG_DEBUG)) {
         char ip_buf[INET6_ADDRSTRLEN];
         ip_fmt(ip, ip_buf);
         if (nlh->nlmsg_type == RTM_NEWADDR)

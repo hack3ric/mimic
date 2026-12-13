@@ -105,6 +105,6 @@ int reload_finish(struct reload* job, struct whitelist* active, const struct run
   if (result.use_libxdp != startup->use_libxdp)
     log_warn(_("ignoring change to use_libxdp, restart required"));
 #endif
-  log_verbosity = result.verbosity;
+  log_set_verbosity(result.verbosity);
   return 0;
 }

@@ -252,7 +252,7 @@ static void test_ring_buffer_events(void) {
 }
 
 int main(void) {
-  log_verbosity = -1;
+  log_set_verbosity(-1);
   test_packet_allocations();
   test_store_packet();
   test_routine_allocations();

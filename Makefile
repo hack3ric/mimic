@@ -5,7 +5,7 @@ mimic_bpf_obj := $(mimic_bpf_src:.c=.o)
 mimic_bpf_headers := bpf/vmlinux.h $(wildcard bpf/*.h) $(mimic_common_headers)
 
 mimic_src := $(wildcard src/*.c)
-mimic_obj := $(mimic_src:.c=.o)
+mimic_obj := $(mimic_src:.c=.o) common/log.o
 mimic_headers := src/bpf_skel.h $(wildcard src/*.h) $(mimic_common_headers)
 mimic_link_libs := -lbpf
 
@@ -221,6 +221,8 @@ out/mimic.bpf.o: $(mimic_bpf_obj)
 src/bpf_skel.h: out/mimic.bpf.o
 	$(BPFTOOL) gen skeleton out/mimic.bpf.o >$@
 
+common/log.o: $(mimic_common_headers) $(check_options)
+
 $(filter src/%.o, $(mimic_obj)): src/%.o: $(mimic_headers) $(check_options)
 
 out/mimic: $(mimic_obj)
@@ -233,9 +235,9 @@ out/mimic.ko: .FORCE build-tools
 	cp kmod/mimic.ko $@
 
 define generate_tool_rule
-out/$(1): tools/$(1).c $(mimic_common_headers) $(check_options)
+out/$(1): tools/$(1).c common/log.o $(mimic_common_headers) $(check_options)
 	$$(mkdir_p)
-	$(CC) $(CFLAGS) $$< -o $$@ $(LDFLAGS)
+	$(CC) $(CFLAGS) $$< common/log.o -o $$@ $(LDFLAGS)
 endef
 $(foreach _tool,$(mimic_tools),$(eval $(call generate_tool_rule,$(_tool))))
 

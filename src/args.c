@@ -52,7 +52,7 @@ static inline error_t args_parse_opt(int key, char* arg, struct argp_state* stat
       if (strcmp(arg, "run") == 0) {
         args->cmd = CMD_RUN;
         args->run.gsettings = DEFAULT_SETTINGS;
-        args->run.verbosity = log_verbosity;
+        args->run.verbosity = log_get_verbosity();
         return argp_parse_cmd(state, "run", &run_argp, &args->run);
       } else if (strcmp(arg, "show") == 0) {
         args->cmd = CMD_SHOW;

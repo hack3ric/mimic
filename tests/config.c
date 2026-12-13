@@ -18,7 +18,10 @@ int main(void) {
   assert(fd >= 0);
   close(fd);
 
-  log_verbosity = -1;
+  assert(log_get_verbosity() == LOG_INFO);
+  assert(log_enabled(LOG_INFO) && !log_enabled(LOG_DEBUG));
+  log_set_verbosity(-1);
+  assert(!log_enabled(LOG_ERROR));
   struct run_args base raii(run_args_destroy) = {
     .file = path, .gsettings = DEFAULT_SETTINGS, .verbosity = LOG_WARN};
   base.gsettings.padding = 3;
@@ -29,7 +32,7 @@ int main(void) {
                "padding=8\nlog.verbosity=trace\nkeepalive=30:::\nfilter=remote=127.0.0.1:2000\n");
   struct run_args first raii(run_args_destroy) = {};
   assert(load_config(&base, &first, true) == 0);
-  assert(first.verbosity == LOG_TRACE && log_verbosity == -1);
+  assert(first.verbosity == LOG_TRACE && log_get_verbosity() == -1);
   assert(first.wildcard_count == 1 && first.filters.head != base.filters.head);
   assert(first.filters.head->next == first.filters.tail && first.filters.tail->filter.port == 2000);
   assert(first.filters.head->info.settings.padding == 8);
@@ -37,7 +40,7 @@ int main(void) {
 
   replace_file(path, "log.verbosity=error\nfilter=local=127.0.0.1:1234\ninvalid=1\n");
   struct run_args bad raii(run_args_destroy) = {};
-  assert(load_config(&base, &bad, false) == -EINVAL && log_verbosity == -1);
+  assert(load_config(&base, &bad, false) == -EINVAL && log_get_verbosity() == -1);
   assert(first.filters.head->info.settings.padding == 8 && first.verbosity == LOG_TRACE);
 
   replace_file(path, "");

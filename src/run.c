@@ -611,7 +611,7 @@ static inline int run_bpf(struct run_args* args, const struct run_args* base, in
   }
 #endif
 
-  skel->bss->log_verbosity = log_verbosity;
+  skel->bss->log_verbosity = log_get_verbosity();
   skel->bss->link_type = args->link_type;
 
   bpf_program__set_flags(skel->progs.ingress_handler, BPF_F_ANY_ALIGNMENT);
@@ -720,7 +720,7 @@ static inline int run_bpf(struct run_args* args, const struct run_args* base, in
     log_trace(_("notified supervisor we are ready"));
 
   log_info(_("Mimic successfully deployed on %s"), args->ifname);
-  show_overview(ifindex, args->link_type, active.fd, &args->gsettings, log_verbosity);
+  show_overview(ifindex, args->link_type, active.fd, &args->gsettings, true);
   if (!args->filters.head) log_warn(_("no filter specified"));
   if (args->check) {
     log_warn(_("check only, exiting"));
@@ -785,7 +785,7 @@ static inline int run_bpf(struct run_args* args, const struct run_args* base, in
       if (retcode < 0) {
         log_error(_("configuration reload failed, keeping previous configuration"));
       } else {
-        live_bss->log_verbosity = log_verbosity;
+        live_bss->log_verbosity = log_get_verbosity();
         retcode = retire_unmatched(mimic_conns_fd, active.fd, ifname);
         retire_pending = retcode < 0;
         if (retire_pending)
@@ -880,7 +880,7 @@ static inline int lock(const char* restrict lock_path, const char* restrict ifna
 
 int subcmd_run(struct run_args* args) {
   int retcode;
-  log_verbosity = args->verbosity;
+  log_set_verbosity(args->verbosity);
 
   int ifindex = if_nametoindex(args->ifname);
   if (!ifindex) ret(-1, _("no interface named '%s'"), args->ifname);
@@ -900,7 +900,7 @@ int subcmd_run(struct run_args* args) {
   const struct run_args* base = args;
   try(load_config(base, &config, true));
   args = &config;
-  log_verbosity = args->verbosity;
+  log_set_verbosity(args->verbosity);
 
   if (access(MIMIC_RUNTIME_DIR, R_OK | W_OK) < 0) {
     if (errno == ENOENT) {

@@ -11,7 +11,6 @@
 
 #include "common/defs.h"
 #include "common/log.h"
-#include "common/log_impl.h"  // IWYU pragma: export
 #include "common/try.h"
 
 enum endianness {

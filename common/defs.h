@@ -421,13 +421,6 @@ struct send_options {
   __u32 window;
 };
 
-// need to define `log_verbosity` besides including this file.
-#define LOG_ALLOW_ERROR (log_verbosity >= LOG_ERROR)
-#define LOG_ALLOW_WARN (log_verbosity >= LOG_WARN)
-#define LOG_ALLOW_INFO (log_verbosity >= LOG_INFO)
-#define LOG_ALLOW_DEBUG (log_verbosity >= LOG_DEBUG)
-#define LOG_ALLOW_TRACE (log_verbosity >= LOG_TRACE)
-
 struct log_event {
   enum log_level {
     LOG_ERROR,

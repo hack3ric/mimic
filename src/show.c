@@ -49,16 +49,16 @@ const struct argp show_argp = {
 };
 
 int show_overview(int ifindex, enum link_type link_type, int whitelist_fd,
-                  struct filter_settings* gs, int log_verbosity) {
-  if (log_verbosity >= 0 && !LOG_ALLOW_INFO) return 0;
-  FILE* out = log_verbosity >= 0 ? stderr : stdout;
+                  struct filter_settings* gs, bool as_log) {
+  if (as_log && !log_enabled(LOG_INFO)) return 0;
+  FILE* out = as_log ? stderr : stdout;
 
-  if (LOG_ALLOW_INFO) fprintf(out, "%s%s " RESET, log_prefixes[2][0], log_prefixes[2][1]);
+  if (as_log) log_print_prefix(LOG_INFO);
   fprintf(out, _("  %sLink Type:%s %s\n"), BOLD, RESET, link_type_str(link_type));
 
   struct bpf_xdp_query_opts xdp_opts = {.sz = sizeof(xdp_opts)};
   try(bpf_xdp_query(ifindex, 0, &xdp_opts), _("failed to query XDP: %s"), strret);
-  if (LOG_ALLOW_INFO) fprintf(out, "%s%s " RESET, log_prefixes[2][0], log_prefixes[2][1]);
+  if (as_log) log_print_prefix(LOG_INFO);
   fprintf(out, _("  %sXDP Attach Mode:%s "), BOLD, RESET);
   switch (xdp_opts.attach_mode) {
     case XDP_ATTACHED_SKB: fprintf(out, _("skb")); break;
@@ -76,7 +76,7 @@ int show_overview(int ifindex, enum link_type link_type, int whitelist_fd,
   }
   fprintf(out, "\n");
 
-  if (LOG_ALLOW_INFO) fprintf(out, "%s%s " RESET, log_prefixes[2][0], log_prefixes[2][1]);
+  if (as_log) log_print_prefix(LOG_INFO);
   fprintf(out, _("  %sSettings:%s handshake %d:%d, keepalive %d:%d:%d:%d"), BOLD, RESET, gs->h.i,
           gs->h.r, gs->k.t, gs->k.i, gs->k.r, gs->k.s);
   if (gs->padding == PADDING_RANDOM)
@@ -98,7 +98,7 @@ int show_overview(int ifindex, enum link_type link_type, int whitelist_fd,
     filter_fmt(&filter, buf);
     try(bpf_map_lookup_elem(whitelist_fd, &filter, &info),
         _("failed to get value from map '%s': %s"), "mimic_whitelist", strret);
-    if (LOG_ALLOW_INFO) fprintf(out, "%s%s " RESET, log_prefixes[2][0], log_prefixes[2][1]);
+    if (as_log) log_print_prefix(LOG_INFO);
     fprintf(out, _("  %sFilter:%s %s%s"), BOLD, RESET, buf, BOLD GRAY);
 
     struct filter_settings *a = &info.settings, *b = gs;
@@ -128,7 +128,7 @@ int show_overview(int ifindex, enum link_type link_type, int whitelist_fd,
     fprintf(out, RESET "\n");
   }
   if (!has_filters) {
-    if (LOG_ALLOW_INFO) fprintf(out, "%s%s " RESET, log_prefixes[2][0], log_prefixes[2][1]);
+    if (as_log) log_print_prefix(LOG_INFO);
     fprintf(out, _("  %sFilter:%s none\n"), BOLD, RESET);
   }
   return 0;
@@ -189,7 +189,8 @@ int subcmd_show(struct show_args* args) {
     int whitelist_fd raii(closep) =
       try(open_whitelist(&lock_content), _("failed to get fd of map '%s': %s"), "mimic_whitelist",
           strret);
-    try(show_overview(ifindex, lock_content.link_type, whitelist_fd, &lock_content.settings, -1));
+    try(
+      show_overview(ifindex, lock_content.link_type, whitelist_fd, &lock_content.settings, false));
     printf("\n");
   }
 

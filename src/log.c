@@ -1,4 +1,3 @@
-#include <alloca.h>
 #include <arpa/inet.h>
 #include <bpf/libbpf.h>
 #include <linux/tcp.h>
@@ -9,30 +8,28 @@
 #include <string.h>
 
 #include "common/defs.h"
-#include "common/log_impl.h"
 #include "log.h"
 #include "main.h"
 
-void log_conn(int level, struct conn_tuple* conn, const char* fmt, ...) {
+void log_conn(enum log_level level, struct conn_tuple* conn, const char* fmt, ...) {
+  if (!log_enabled(level)) return;
+
+  char from[IP_PORT_MAX_LEN], to[IP_PORT_MAX_LEN];
+  ip_port_fmt(&conn->local, conn->local_port, from);
+  ip_port_fmt(&conn->remote, conn->remote_port, to);
+  log_print_prefix(level);
+  fprintf(stderr, "%s => %s :: ", from, to);
   va_list ap;
   va_start(ap, fmt);
-  if (log_verbosity >= level) {
-    char from[IP_PORT_MAX_LEN], to[IP_PORT_MAX_LEN];
-    ip_port_fmt(&conn->local, conn->local_port, from);
-    ip_port_fmt(&conn->remote, conn->remote_port, to);
-    fprintf(stderr, "%s%s " RESET, log_prefixes[level][0], gettext(log_prefixes[level][1]));
-    if (level >= LOG_TRACE) fprintf(stderr, GRAY);
-    fprintf(stderr, "%s => %s :: ", from, to);
-    vfprintf(stderr, fmt, ap);
-    if (level >= LOG_TRACE) fprintf(stderr, RESET);
-    fprintf(stderr, "\n");
-  }
+  vfprintf(stderr, fmt, ap);
   va_end(ap);
+  if (level == LOG_TRACE) fputs(RESET, stderr);
+  fputc('\n', stderr);
 }
 
 static void _log_tcp(enum log_level level, bool recv, struct conn_tuple* conn, __u16 len,
                      __u16 flags, __u32 seq, __u32 ack_seq) {
-  if (log_verbosity < (int)level) return;
+  if (!log_enabled(level)) return;
   char buf[32] = {};
   if (flags) {
     __be32 flag_word = htonl(flags << 16);
@@ -75,54 +72,48 @@ void log_destroy(enum log_level level, struct conn_tuple* conn, enum destroy_typ
 }
 
 int libbpf_print_fn(enum libbpf_print_level bpf_level, const char* format, va_list args) {
-  int ret = 0;
-  char* content = NULL;
+  enum log_level level;
+  switch (bpf_level) {
+    case LIBBPF_WARN: level = LOG_WARN; break;
+    case LIBBPF_INFO: level = LOG_INFO; break;
+    case LIBBPF_DEBUG: level = LOG_TRACE; break;
+    default: return 0;
+  }
+  if (!log_enabled(level)) return 0;
 
-  if ((bpf_level == LIBBPF_WARN && LOG_ALLOW_WARN) ||
-      (bpf_level == LIBBPF_INFO && LOG_ALLOW_INFO)) {
+  char buf[128];
+  bool buffered = false;
+  if (bpf_level != LIBBPF_DEBUG) {
     va_list backup_args;
     va_copy(backup_args, args);
-    char* buf = alloca(128);
-    ret = vsnprintf(buf, 128, format, backup_args);
-    if (ret < 0) return ret;
-    if (strlen(buf) < 127) content = buf;
+    int len = vsnprintf(buf, sizeof(buf), format, backup_args);
+    va_end(backup_args);
+    if (len < 0) return len;
+    buffered = (size_t)len < sizeof(buf);
 
     // Get rid of harmless warning when tc qdisc already exists
     // See https://www.spinics.net/lists/bpf/msg44842.html
     if (bpf_level == LIBBPF_WARN &&
         strcmp(buf, "libbpf: Kernel error message: Exclusivity flag on, cannot modify\n") == 0)
-      bpf_level = LIBBPF_DEBUG;
+      level = LOG_TRACE;
 
     // libxdp injects some additional sections to the original BPF object file
     if (bpf_level == LIBBPF_INFO &&
         strstr(buf, "libbpf: elf: skipping unrecognized data section") == buf)
-      bpf_level = LIBBPF_DEBUG;
+      level = LOG_TRACE;
 
-    // These shows when `-x native` is specified, but underlying driver does not support XDP in
-    // native mode
+    // Warn when the driver cannot honor an explicit request for native XDP.
     if (bpf_level == LIBBPF_INFO &&
         (strstr(buf, "libxdp: Error attaching XDP program to ifindex ") == buf ||
          strstr(buf, "libxdp: XDP mode not supported; try using SKB mode") == buf))
-      bpf_level = LIBBPF_WARN;
+      level = LOG_WARN;
+
+    if (!log_enabled(level)) return 0;
   }
 
-  if ((bpf_level == LIBBPF_WARN && LOG_ALLOW_WARN) ||
-      (bpf_level == LIBBPF_INFO && LOG_ALLOW_INFO) ||
-      (bpf_level == LIBBPF_DEBUG && LOG_ALLOW_TRACE)) {
-    int level;
-    switch (bpf_level) {
-      case LIBBPF_WARN: level = LOG_WARN; break;
-      case LIBBPF_INFO: level = LOG_INFO; break;
-      case LIBBPF_DEBUG: level = LOG_TRACE; break;
-    }
-    ret = fprintf(stderr, "%s%s " RESET, log_prefixes[level][0], gettext(log_prefixes[level][1]));
-    if (level >= LOG_TRACE) ret = ret < 0 ? ret : fprintf(stderr, GRAY);
-    if (content)
-      ret = ret < 0 ? ret : fputs(content, stderr);
-    else
-      ret = ret < 0 ? ret : vfprintf(stderr, format, args);
-    if (level >= LOG_TRACE) ret = ret < 0 ? ret : fprintf(stderr, RESET);
-  }
+  int ret = log_print_prefix(level);
+  if (ret >= 0) ret = buffered ? fputs(buf, stderr) : vfprintf(stderr, format, args);
+  if (ret >= 0 && level == LOG_TRACE) ret = fputs(RESET, stderr);
   return min(ret, 0);
 }
 
