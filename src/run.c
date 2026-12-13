@@ -18,6 +18,7 @@
 #include <string.h>
 #include <sys/epoll.h>
 #include <sys/ioctl.h>
+#include <sys/mman.h>
 #include <sys/signalfd.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -542,6 +543,7 @@ static inline int run_bpf(struct run_args* args, const struct run_args* base, in
   bool reload_requested = false, retire_pending = false;
   int retcode;
   struct mimic_bpf* skel = NULL;
+  typeof(skel->bss) live_bss = MAP_FAILED;
   raii(closep) int epfd = -1, sfd = -1, timer = -1;
 
   // These fds are actually reference of skel, so no need to use _cleanup_fd
@@ -615,6 +617,16 @@ static inline int run_bpf(struct run_args* args, const struct run_args* base, in
 #endif
       cleanup(retcode);
     }
+    xdp_attached = true;
+
+    // libxdp bypasses the skeleton loader, so older libbpf versions leave
+    // skel->bss pointing at the initialization image instead of the live map.
+    live_bss = mmap(NULL, sizeof(*live_bss), PROT_READ | PROT_WRITE, MAP_SHARED,
+                    bpf_map__fd(skel->maps.bss), 0);
+    if (live_bss == MAP_FAILED) {
+      int err = errno;
+      cleanup(-err, _("failed to map BPF .bss: %s"), strerror(err));
+    }
   } else
 #endif
   {
@@ -630,8 +642,9 @@ static inline int run_bpf(struct run_args* args, const struct run_args* base, in
     try2(
       bpf_xdp_attach(ifindex, bpf_program__fd(skel->progs.ingress_handler), args->xdp_mode, NULL),
       _("failed to attach XDP program: %s"), strret);
+    xdp_attached = true;
+    live_bss = skel->bss;
   }
-  xdp_attached = true;
 
   // TC
   tc_hook_egress = (typeof(tc_hook_egress)){
@@ -757,7 +770,7 @@ static inline int run_bpf(struct run_args* args, const struct run_args* base, in
       if (retcode < 0) {
         log_error(_("configuration reload failed, keeping previous configuration"));
       } else {
-        skel->bss->log_verbosity = log_verbosity;
+        live_bss->log_verbosity = log_verbosity;
         retcode = retire_unmatched(mimic_conns_fd, active.fd, ifname);
         retire_pending = retcode < 0;
         if (retire_pending)
@@ -784,6 +797,7 @@ cleanup:
   if (tc_hook_created) tc_hook_cleanup(&tc_hook_egress, &tc_opts_egress);
 #ifdef MIMIC_USE_LIBXDP
   if (args->use_libxdp) {
+    if (live_bss != MAP_FAILED) munmap(live_bss, sizeof(*live_bss));
     if (xdp_attached) sym_xdp_program__detach(xdp_ingress, ifindex, xdp_mode, 0);
     sym_xdp_program__close(xdp_ingress);
   } else
