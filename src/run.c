@@ -414,10 +414,17 @@ static int do_routine(int conns_fd, const char* ifname) {
                            conn.window, ifname);
         }
         break;
-      case CONN_SYN_RECV:
-        if (retry_secs >= (conn.settings.handshake.retry + 1) * conn.settings.handshake.interval)
-          reset = true;
+      case CONN_SYN_RECV: {
+        const struct filter_handshake* h = &conn.settings.handshake;
+        // Passive mode disables initiation, but the peer still needs time to ACK.
+        if (h->interval == 0) {
+          __u64 timeout = (__u64)(h->retry + 1) * DEFAULT_SETTINGS.handshake.interval * SECOND;
+          reset = tstamp >= conn.retry_tstamp + timeout;
+        } else {
+          reset = retry_secs >= (h->retry + 1) * h->interval;
+        }
         break;
+      }
       case CONN_ESTABLISHED:
         if (conn.settings.keepalive.stale > 0 &&
             time_diff(SECOND, tstamp, conn.stale_tstamp) >= (__u32)conn.settings.keepalive.stale) {

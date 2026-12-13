@@ -86,9 +86,11 @@ Handshake and keepalive parameters are both specified using unsigned numbers sep
 
 Handshake parameters `interval:retry` specifies:
 
-* `interval`: Duration between each handshake (SYN) retry. Defaults to 2. `interval` of 0 makes all connections through this filter passive, i.e. Mimic will not initiate connection on this side.
+* `interval`: Seconds between handshake (SYN) retries. Defaults to 2. Set this to 0 to make the filter passive. Mimic then accepts incoming connections without initiating them.
 
 * `retry`: Maximum retry count before giving up. Defaults to 3. `retry` of 0 means connection resets after first handshake packet does not have response in `interval` seconds.
+
+In passive mode, Mimic waits `(retry + 1) × 2` seconds for the final ACK, using the default interval of 2 seconds. With `handshake=0:3`, Mimic resets an incomplete handshake on the first timer sweep after 8 seconds of inactivity.
 
 Keepalive parameters `time:interval:retry:stale` specifies:
 
