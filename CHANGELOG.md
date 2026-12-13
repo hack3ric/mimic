@@ -1,5 +1,9 @@
 # Changelog for Mimic
 
+## Unreleased
+
+- Reload filters, connection defaults and logging with SIGHUP or `systemctl reload mimic@<interface>` while preserving connections that still match ([#37](https://github.com/hack3ric/mimic/issues/37)).
+
 ## 0.7.1 (2026-06-04)
 
 - Allow unaligned memory access in BPF, fixing running on riscv64, etc.
