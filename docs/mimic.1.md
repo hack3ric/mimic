@@ -51,7 +51,7 @@
 : Always use maximum window size in TCP packets.
 
 `-F, --file=PATH`
-: Load configuration from file
+: Load configuration from file. Send SIGHUP to reload this file.
 
 `--check`
 : Check if Mimic could be deployed, and exit
@@ -119,6 +119,19 @@ Configuration file passed using the `--file` contains lines of key-value pair in
     filter = local=192.0.2.1:6789,handshake=5:0
 
 See **/usr/share/doc/mimic/eth0.conf.example** for detailed examples.
+
+### Reloading Configuration
+
+Send `kill -HUP <pid>` to a running `mimic run` process to reread the path passed to `-F`. Without `-F`, Mimic logs a warning and continues running. For the systemd service, use `systemctl reload mimic@eth0` with the appropriate interface name.
+
+Reloads run asynchronously. The systemd command confirms signal delivery. Check the journal for errors and use `mimic show eth0 -p` to inspect the active settings. If another SIGHUP arrives during a reload, Mimic queues one more read.
+
+Each reload starts with the original command-line options. File settings override those values, and file filters are added to the command-line filters. Mimic resolves hostnames in the file again and replaces the entire filter set in one operation. Explicit local filters take precedence over addresses derived from wildcard filters.
+
+* An empty file removes all file-defined settings and filters. A missing, unreadable or invalid file leaves the previous configuration in effect.
+* A connection keeps its settings while it is established or handshaking and either endpoint still matches. Removing its last matching filter closes the connection.
+* New handshakes use the updated `handshake`, `keepalive`, `padding` and `max_window` values. Changes to `log.verbosity` take effect immediately.
+* Mimic warns and ignores changes to `link_type`, `xdp_mode` and `use_libxdp` during reload. Restart Mimic to apply them.
 
 ### Available Configuration Keys
 

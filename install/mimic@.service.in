@@ -6,6 +6,7 @@ Requires = modprobe@mimic.service
 [Service]
 Type = notify
 ExecStart = @@MIMIC_EXEC@@ run %i -F @@MIMIC_CONFIG_PATH@@/%i.conf
+ExecReload = /bin/kill -HUP $MAINPID
 Restart = on-failure
 
 RuntimeDirectory = @@MIMIC_RUNTIME_DIR@@

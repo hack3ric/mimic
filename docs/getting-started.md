@@ -24,6 +24,18 @@ Then simply start the per-interface service, `eth0` in the following example:
 # systemctl start mimic@eth0
 ```
 
+After editing the file, reload the running service and check the journal for the result.
+
+```console
+# systemctl reload mimic@eth0
+# journalctl -u mimic@eth0 -n 20
+# mimic show eth0 -p
+```
+
+The reload command returns once it sends SIGHUP. Mimic keeps the current configuration if the new file cannot be read or applied. A valid empty file clears all file-defined filters. Connections that lose their last matching filter close.
+
+Restart the service to change `link_type`, `xdp_mode` or `use_libxdp`. See [Reloading configuration](mimic.1.md#reloading-configuration) for details.
+
 ### Kernel Module
 
 *If you plan to use the [systemd service](#systemd), skip these steps.*
