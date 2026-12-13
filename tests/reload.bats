@@ -1,0 +1,197 @@
+#!/usr/bin/env bats
+
+BATS_NO_PARALLELIZE_WITHIN_FILE=true
+TEST_NETWORK_ID="Mreload"
+load util
+load env/switch
+
+setup_file() {
+  [ "$UID" -eq 0 ] || skip
+  switch_env_setup --no-offload
+}
+
+teardown_file() {
+  switch_env_cleanup
+}
+
+setup() {
+  mimic="$BATS_TEST_DIRNAME/../out/mimic"
+  conf="$BATS_TEST_TMPDIR/mimic.conf"
+  log="$BATS_TEST_TMPDIR/mimic.log"
+  first=$(strip_ip_cidr "${veth_ipv4[0]}")
+  second=$(strip_ip_cidr "${veth_ipv4[1]}")
+  client=(ip netns exec "${netns[0]}")
+  server=(ip netns exec "${netns[1]}")
+  pids=()
+}
+
+teardown() {
+  for p in "${pids[@]}"; do
+    kill -TERM "$p" 2>/dev/null || true
+    wait "$p" || true
+  done
+  if [ -z "${BATS_TEST_COMPLETED:-}" ]; then
+    cat "$BATS_TEST_TMPDIR"/*.log >&2 || true
+  fi
+}
+
+wait_for() {
+  for attempt in {1..200}; do
+    if "$@"; then return 0; fi
+    sleep 0.1
+  done
+  echo "timed out waiting for $*" >&2
+  return 1
+}
+
+start_client() {
+  "${client[@]}" "$mimic" run "${veth[0]}" -xskb $MIMIC_TEST_EXTRA_ARGS "$@" >"$log" 2>&1 &
+  pid=$!
+  pids+=("$pid")
+  wait_for grep -q "successfully deployed" "$log"
+}
+
+show_client() {
+  "${client[@]}" "$mimic" show "${veth[0]}" "$@"
+}
+
+has_filter() {
+  show_client -p | grep -Fq "$1"
+}
+
+reload_count() {
+  [ "$(grep -c "$1" "$log")" -ge "$2" ]
+}
+
+reload() {
+  local result="${1:-configuration reloaded}" count
+  count=$(grep -c "$result" "$log" || true)
+  kill -HUP "$pid"
+  wait_for reload_count "$result" "$((count + 1))"
+  kill -0 "$pid"
+}
+
+@test "SIGHUP replaces file settings and wildcards while keeping CLI rules and attachments" {
+  printf 'padding=8\nfilter=local=%s:1000\n' "$first" >"$conf"
+  start_client -F "$conf" -p3 -fremote="$second:2000"
+  local lock before xdp tc
+  lock=$(grep -lx "pid=$pid" "${MIMIC_TEST_RUNTIME_DIR:-/run/mimic}"/*.lock)
+  before=$(cat "$lock")
+  [[ "$before" == *"conns_id="* ]]
+  xdp=$(ip -n "${netns[0]}" -j -d link show "${veth[0]}" | jq -er '.[0].xdp.prog.id')
+  tc=$("${client[@]}" tc filter show dev "${veth[0]}" egress | grep ' id ')
+  has_filter "local=$first:1000"
+  printf 'filter=local=0.0.0.0:3000,keepalive=12:::\nfilter=local=[::]:3001\nlink_type=none\nxdp_mode=native\n' >"$conf"
+  reload
+  grep -q 'ignoring change to link_type' "$log"
+  grep -q 'ignoring change to xdp_mode' "$log"
+  run show_client -p
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"local=$first:3000"*"keepalive=12:::"* ]]
+  [[ "$output" == *"local=[$(strip_ip_cidr "${veth_ipv6[0]}")]:3001"* ]]
+  [[ "$output" == *"padding 3"* && "$output" == *"remote=$second:2000"* ]]
+  [[ "$output" != *"local=$first:1000"* ]]
+  ip -n "${netns[0]}" addr add 192.0.2.88/24 dev "${veth[0]}"
+  wait_for has_filter "local=192.0.2.88:3000"
+  : >"$conf"
+  reload
+  ip -n "${netns[0]}" addr del 192.0.2.88/24 dev "${veth[0]}"
+  run show_client -p
+  [[ "$output" != *":3000"* && "$output" == *"remote=$second:2000"* ]]
+  [ "$(cat "$lock")" = "$before" ]
+  [ "$(ip -n "${netns[0]}" -j -d link show "${veth[0]}" | jq -er '.[0].xdp.prog.id')" = "$xdp" ]
+  [ "$("${client[@]}" tc filter show dev "${veth[0]}" egress | grep ' id ')" = "$tc" ]
+}
+
+@test "failed reads, invalid settings and duplicate filters leave the old configuration active" {
+  echo "filter=local=$first:1001" >"$conf"
+  start_client -F "$conf"
+  local before
+  before=$(show_client -p)
+  rm "$conf"
+  reload "configuration reload failed"
+  [ "$(show_client -p)" = "$before" ]
+  printf 'log.verbosity=error\npadding=8\ninvalid=1\n' >"$conf"
+  reload "configuration reload failed"
+  [ "$(show_client -p)" = "$before" ]
+  printf 'filter=local=0.0.0.0:1002\n%.0s' 1 2 >"$conf"
+  reload "configuration reload failed"
+  [ "$(show_client -p)" = "$before" ]
+  echo "filter=local=$first:1003" >"$conf"
+  reload
+  has_filter "local=$first:1003"
+}
+
+@test "SIGHUP without a file warns and keeps the daemon running" {
+  start_client -flocal="$first:1001"
+  reload "ignoring SIGHUP"
+  has_filter "local=$first:1001"
+}
+
+# A FIFO makes the worker block deterministically without relying on DNS timing.
+worker_reading() {
+  local child
+  read -r child <"/proc/$pid/task/$pid/children" || true
+  [ -n "$child" ] && readlink /proc/"$child"/fd/* | grep -Fxq "$conf"
+}
+
+block_reload() {
+  rm "$conf"
+  mkfifo "$conf"
+  exec 8<>"$conf"
+  kill -HUP "$pid"
+  wait_for worker_reading
+}
+
+@test "a busy worker coalesces SIGHUP and can be stopped without waiting for input" {
+  : >"$conf"
+  start_client -F "$conf"
+  block_reload
+  rm "$conf"
+  echo "filter=local=$first:1005" >"$conf"
+  for i in {1..10}; do kill -HUP "$pid"; done
+  echo "filter=local=$first:1004" >&8
+  exec 8>&-
+  wait_for reload_count "configuration reloaded" 2
+  has_filter "local=$first:1005"
+  [ "$(grep -c 'configuration reloaded' "$log")" -eq 2 ]
+  block_reload
+  kill -TERM "$pid"
+  wait_for test ! -d "/proc/$pid"
+  exec 8>&-
+  wait "$pid"
+  pids=()
+}
+
+@test "reload preserves matching traffic and retires a connection only after its last match disappears" {
+  local received="$BATS_TEST_TMPDIR/received" peer_log="$BATS_TEST_TMPDIR/peer.log"
+  local port1 port2 before
+  port1=$(generate_port)
+  port2=$(generate_port)
+  "${server[@]}" "$mimic" run "${veth[1]}" -xskb $MIMIC_TEST_EXTRA_ARGS \
+    -flocal="$second:$port2" >"$peer_log" 2>&1 &
+  pids+=("$!")
+  echo "filter=local=$first:$port1" >"$conf"
+  start_client -F "$conf"
+  wait_for grep -q "successfully deployed" "$peer_log"
+  "${server[@]}" socat -u "udp4-recv:$port2" - >"$received" &
+  pids+=("$!")
+  # Wait for both sockets and the first handshake before measuring continuity.
+  for i in {1..60}; do
+    echo before | "${client[@]}" socat -u - "udp4-sendto:$second:$port2,sourceport=$port1"
+    sleep 0.2
+    if grep -q before "$received"; then break; fi
+  done
+  grep -q before "$received"
+  before=$(show_client -c)
+  [[ "$before" == *"Established"* ]]
+  printf 'filter=remote=%s:%s\npadding=8\nlog.verbosity=trace\n' "$second" "$port2" >"$conf"
+  reload
+  [ "$(show_client -c)" = "$before" ]
+  echo after | "${client[@]}" socat -u - "udp4-sendto:$second:$port2,sourceport=$port1"
+  wait_for grep -q after "$received"
+  wait_for grep -q "sent - len=" "$log"
+  : >"$conf"
+  reload
+  [[ "$(show_client -c)" == *"no active connection"* ]]
+}
