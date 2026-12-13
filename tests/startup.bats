@@ -56,6 +56,19 @@ add_egress_filter() {
   ip -n "$ns" -details -json link show dev mstart0 | jq -e '.[0].xdp == null'
 }
 
+@test "check falls back to libbpf when libxdp cannot be loaded" {
+  run "${mimic[@]}" --help
+  [[ "$output" == *"--use-libxdp"* ]] || skip "built without libxdp support"
+
+  # Shadow any installed libxdp with an invalid shared object.
+  : > "$BATS_TEST_TMPDIR/libxdp.so.1"
+  run env LD_LIBRARY_PATH="$BATS_TEST_TMPDIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+    "${mimic[@]}" --use-libxdp --check
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"falling back to using libbpf"* ]]
+  ip -n "$ns" -details -json link show dev mstart0 | jq -e '.[0].xdp == null'
+}
+
 @test "check refuses an occupied TC handle and rolls back XDP" {
   add_egress_filter 1
   run "${mimic[@]}" $MIMIC_TEST_EXTRA_ARGS --check

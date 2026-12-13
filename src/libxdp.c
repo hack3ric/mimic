@@ -5,71 +5,62 @@
 #ifdef MIMIC_USE_LIBXDP
 
 #include <dlfcn.h>
-#include <errno.h>  // IWYU pragma: keep
-#include <xdp/libxdp.h>
+#include <errno.h>
+#include <stdint.h>
 
 #include "common/log.h"
 #include "libxdp.h"
 
-static void* libxdp_dl = NULL;
+#define LIBXDP_SONAME "libxdp.so.1"
+#define LIBXDP_NOTE                                                                   \
+  "[{\"feature\":\"libxdp\",\"description\":\"Use libxdp for loading XDP programs\"," \
+  "\"priority\":\"suggested\",\"soname\":[\"" LIBXDP_SONAME "\"]}]"
 
-DLSYM_PROTOTYPE(libxdp_set_print) = NULL;
-DLSYM_PROTOTYPE(xdp_program__from_bpf_obj) = NULL;
-DLSYM_PROTOTYPE(xdp_program__attach) = NULL;
-DLSYM_PROTOTYPE(xdp_program__detach) = NULL;
-DLSYM_PROTOTYPE(xdp_program__close) = NULL;
-
-static int dlsym_many_or_warnv(void* dl, va_list ap) {
-  void (**fn)(void);
-
-  while ((fn = va_arg(ap, typeof(fn)))) {
-    const char* symbol = va_arg(ap, typeof(symbol));
-    void (*tfn)(void) = dlsym(dl, symbol);
-    if (!tfn) {
-      log_warn(_("cannot find symbol '%s': %s"), symbol, dlerror());
-      return -ELIBBAD;
-    }
-    *fn = tfn;
-  }
-
-  return 0;
+void libxdp_close(struct libxdp* lib) {
+  if (lib->dl) dlclose(lib->dl);
+  *lib = (struct libxdp){};
 }
 
-static int dlopen_many_sym_or_warn_sentinel(void** dlp, const char* filename, ...) {
-  int retcode;
-  if (*dlp) return 0;
+int libxdp_open(struct libxdp* lib) {
+  // Advertise the optional dependency to package managers via .note.dlopen.
+  __attribute__((used, section(".note.dlopen"))) _Alignas(uint32_t) static const struct {
+    uint32_t namesz, descsz, type;
+    char name[sizeof("FDO")];
+    char desc[sizeof(LIBXDP_NOTE)];
+  } note = {
+    .namesz = sizeof("FDO"),
+    .descsz = sizeof(LIBXDP_NOTE),
+    .type = UINT32_C(0x407c0c0a),
+    .name = "FDO",
+    .desc = LIBXDP_NOTE,
+  };
 
-  void* dl = dlopen(filename, RTLD_NOW | RTLD_NODELETE);
-  if (!dl) {
-    log_warn(_("%s is not installed: %s"), filename, dlerror());
+  if (lib->dl) return 0;
+  lib->dl = dlopen(LIBXDP_SONAME, RTLD_NOW);
+  if (!lib->dl) {
+    log_warn(_("%s is not installed: %s"), LIBXDP_SONAME, dlerror());
     return -EOPNOTSUPP;
   }
 
-  log_debug("loaded '%s' via dlopen()", filename);
+#define LOAD_SYMBOL(symbol)                                           \
+  do {                                                                \
+    lib->symbol = dlsym(lib->dl, #symbol);                            \
+    if (!lib->symbol) {                                               \
+      log_warn(_("cannot find symbol '%s': %s"), #symbol, dlerror()); \
+      libxdp_close(lib);                                              \
+      return -ELIBBAD;                                                \
+    }                                                                 \
+  } while (0)
 
-  va_list ap;
-  va_start(ap, filename);
-  retcode = dlsym_many_or_warnv(dl, ap);
-  va_end(ap);
-  if (retcode < 0) goto cleanup;
+  LOAD_SYMBOL(libxdp_set_print);
+  LOAD_SYMBOL(xdp_program__from_bpf_obj);
+  LOAD_SYMBOL(xdp_program__attach);
+  LOAD_SYMBOL(xdp_program__detach);
+  LOAD_SYMBOL(xdp_program__close);
+#undef LOAD_SYMBOL
 
-  *dlp = dl;
-  return 1;
-cleanup:
-  if (dl) dlclose(dl);
-  return retcode;
-}
-
-#define dlopen_many_sym_or_warn(dlp, filename, ...) \
-  dlopen_many_sym_or_warn_sentinel(dlp, filename, __VA_ARGS__, NULL)
-
-int dlopen_libxdp() {
-  ELF_NOTE_DLOPEN("libxdp", "Use libxdp for loading XDP programs",
-                  ELF_NOTE_DLOPEN_PRIORITY_SUGGESTED, "libxdp.so.1");
-
-  return dlopen_many_sym_or_warn(
-    &libxdp_dl, "libxdp.so.1", DLSYM_ARG(libxdp_set_print), DLSYM_ARG(xdp_program__from_bpf_obj),
-    DLSYM_ARG(xdp_program__attach), DLSYM_ARG(xdp_program__detach), DLSYM_ARG(xdp_program__close));
+  log_debug("loaded '%s' via dlopen()", LIBXDP_SONAME);
+  return 0;
 }
 
 #endif  // MIMIC_USE_LIBXDP

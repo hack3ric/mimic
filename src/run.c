@@ -564,6 +564,14 @@ static inline int run_bpf(struct run_args* args, const struct run_args* base, in
 
   bool xdp_attached = false;
 #ifdef MIMIC_USE_LIBXDP
+  struct libxdp lib raii(libxdp_close) = {};
+  if (args->use_libxdp) {
+    if (libxdp_open(&lib) < 0)
+      log_warn(_("falling back to using libbpf for loading XDP programs"));
+    else
+      lib.libxdp_set_print((libxdp_print_fn_t)libbpf_print_fn);
+  }
+
   struct xdp_program* xdp_ingress = NULL;
   enum xdp_attach_mode xdp_mode;
   switch (args->xdp_mode) {
@@ -611,11 +619,11 @@ static inline int run_bpf(struct run_args* args, const struct run_args* base, in
 
   // XDP
 #ifdef MIMIC_USE_LIBXDP
-  if (args->use_libxdp) {
-    xdp_ingress = try2_p(sym_xdp_program__from_bpf_obj(skel->obj, "xdp.frags"),
+  if (lib.dl) {
+    xdp_ingress = try2_p(lib.xdp_program__from_bpf_obj(skel->obj, "xdp.frags"),
                          _("failed to create XDP program: %s"), strret);
     // libxdp loads the BPF object when attaching.
-    retcode = sym_xdp_program__attach(xdp_ingress, ifindex, xdp_mode, 0);
+    retcode = lib.xdp_program__attach(xdp_ingress, ifindex, xdp_mode, 0);
     if (retcode < 0) {
       log_error(_("failed to attach XDP program: %s"), strerror(-retcode));
 #ifdef MIMIC_CHECKSUM_HACK_kfunc
@@ -806,10 +814,10 @@ cleanup:
     if (err < 0) log_warn(_("failed to detach TC egress program: %s"), strerror(-err));
   }
 #ifdef MIMIC_USE_LIBXDP
-  if (args->use_libxdp) {
+  if (lib.dl) {
     if (live_bss != MAP_FAILED) munmap(live_bss, sizeof(*live_bss));
-    if (xdp_attached) sym_xdp_program__detach(xdp_ingress, ifindex, xdp_mode, 0);
-    sym_xdp_program__close(xdp_ingress);
+    if (xdp_attached) lib.xdp_program__detach(xdp_ingress, ifindex, xdp_mode, 0);
+    if (xdp_ingress) lib.xdp_program__close(xdp_ingress);
   } else
 #endif
   {
@@ -908,16 +916,6 @@ int subcmd_run(struct run_args* args) {
   int lock_fd = try(lock(lock_path, args->ifname));
 
   libbpf_set_print(libbpf_print_fn);
-#ifdef MIMIC_USE_LIBXDP
-  if (args->use_libxdp) {
-    if (dlopen_libxdp() < 0) {
-      log_warn(_("falling back to using libbpf for loading XDP programs"));
-      args->use_libxdp = false;
-    } else {
-      sym_libxdp_set_print((libxdp_print_fn_t)libbpf_print_fn);
-    }
-  }
-#endif
   retcode = run_bpf(args, base, lock_fd, ifindex);
   close(lock_fd);
   unlink(lock_path);
