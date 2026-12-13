@@ -175,6 +175,32 @@ int main(void) {
   }
   puts("BPF TCP option parsing tests passed");
 
+  // Start a new handshake on an idle tuple after replacing the filter map.
+  // A handshake already in progress must keep its original settings.
+  whitelist_fd = whitelist_create();
+  assert(whitelist_fd >= 0);
+  info.settings.padding = 5;
+  assert(bpf_map_update_elem(whitelist_fd, &f, &info, BPF_ANY) == 0);
+  assert(whitelist_activate(bpf_map__fd(skel->maps.mimic_filters), whitelist_fd) == 0);
+  close(whitelist_fd);
+  pkt.ip.tot_len = htons(40);
+  pkt.tcp.doff = 5;
+  opts.data_size_in = offsetof(typeof(pkt), options);
+  for (int idle = 0; idle <= 1; idle++) {
+    struct connection conn = conn_init(&DEFAULT_SETTINGS, 0);
+    conn.state = idle ? CONN_IDLE : CONN_SYN_SENT;
+    conn.seq = 200;
+    pkt.tcp.syn = 1;
+    pkt.tcp.ack = !idle;
+    assert(bpf_map_update_elem(conns_fd, &key, &conn, BPF_ANY) == 0);
+    assert(bpf_prog_test_run_opts(prog_fd, &opts) == 0);
+    assert(bpf_map_lookup_elem_flags(conns_fd, &key, &conn, BPF_F_LOCK) == 0);
+    assert(conn.state == (idle ? CONN_SYN_RECV : CONN_ESTABLISHED));
+    assert(conn.settings.padding == (idle ? 5 : 0));
+    assert(ring_buffer__consume(rb) >= 0);
+  }
+  puts("BPF reload settings tests passed");
+
   ring_buffer__free(rb);
   mimic_bpf__destroy(skel);
   return 0;

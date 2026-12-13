@@ -272,6 +272,7 @@ int ingress_handler(struct xdp_md* xdp) {
     conn->wprobe_tstamp = 0;
   }
 
+  if (conn->state == CONN_IDLE && tcp->syn && !tcp->ack) conn->settings = *settings;
   flags |= conn_max_window(conn);
   switch (conn->state) {
     case CONN_IDLE:

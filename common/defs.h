@@ -367,7 +367,8 @@ struct connection {
   __u64 pktbuf;
 };
 
-static __always_inline struct connection conn_init(struct filter_settings* settings, __u64 tstamp) {
+static __always_inline struct connection conn_init(const struct filter_settings* settings,
+                                                   __u64 tstamp) {
   struct connection conn = {.window = 0xffff};
   __builtin_memcpy(&conn.settings, settings, sizeof(*settings));
   conn.retry_tstamp = conn.reset_tstamp = conn.stale_tstamp = tstamp;

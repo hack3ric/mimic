@@ -175,6 +175,7 @@ out/test-memory: tests/memory.c $(mimic_obj) $(mimic_headers)
 	$(CC) $(CFLAGS) $< $(filter-out src/main.o src/run.o,$(mimic_obj)) -o $@ $(LDFLAGS) \
 		-Wl,--wrap=malloc,--wrap=calloc,--wrap=free \
 		-Wl,--wrap=bpf_map__lookup_elem,--wrap=bpf_map__update_elem \
+		-Wl,--wrap=bpf_map_lookup_elem,--wrap=bpf_map_lookup_and_delete_elem_flags \
 		-Wl,--wrap=bpf_map_get_next_key,--wrap=bpf_map_lookup_elem_flags,--wrap=bpf_map_delete_elem
 
 out/test-pktbuf-bpf: tests/pktbuf-bpf.c $(mimic_headers) $(check_options)
