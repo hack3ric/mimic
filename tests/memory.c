@@ -61,17 +61,33 @@ int __wrap_bpf_map__lookup_elem(const struct bpf_map* map, const void* key, size
   return 0;
 }
 
-int __wrap_bpf_map__update_elem(const struct bpf_map* map, const void* key, size_t key_sz,
-                                const void* value, size_t value_sz, __u64 flags) {
-  UNUSED(map);
-  assert(key_sz == sizeof(struct conn_tuple));
-  assert(value_sz == sizeof(struct connection));
-  assert(flags == (BPF_EXIST | BPF_F_LOCK));
+static bool ack_before_update;
+static unsigned int sends;
+
+int __wrap_socket(int domain, int type, int protocol) {
+  UNUSED(domain);
+  UNUSED(type);
+  assert(protocol == IPPROTO_TCP);
+  sends++;
+  errno = EPERM;
+  return -1;
+}
+
+int __wrap_bpf_prog_test_run_opts(int fd, struct bpf_test_run_opts* opts) {
+  UNUSED(fd);
+  const struct conn_update* update = opts->data_in;
+  assert(opts->data_size_in == sizeof(*update));
   updates++;
   if (update_error) return update_error;
-  unsigned int i = ((const struct conn_tuple*)key)->local_port - 1;
+  unsigned int i = update->key.local_port - 1;
   assert(i < 2 && present[i]);
-  memcpy(&map_conns[i], value, value_sz);
+  if (ack_before_update) {
+    // XDP won the lock after userspace looked up the handshake.
+    map_conns[i].pktbuf = 0;
+    map_conns[i].state = CONN_ESTABLISHED;
+    ack_before_update = false;
+  }
+  opts->retval = conn_apply_update(&map_conns[i], update);
   return 0;
 }
 
@@ -168,27 +184,27 @@ static void test_store_packet(void) {
   // Include allocation of a new buffer and failure to publish it to the map.
   for (int i = 0; i < 4; i++) {
     fail_after = i;
-    assert(store_packet(NULL, &key, packet, sizeof(packet), false) == -ENOMEM);
+    assert(store_packet(NULL, 0, &key, packet, sizeof(packet), false) == -ENOMEM);
     assert(!map_conns[0].pktbuf && allocations == 0);
   }
   update_error = -EIO;
-  assert(store_packet(NULL, &key, packet, sizeof(packet), false) == -EIO);
+  assert(store_packet(NULL, 0, &key, packet, sizeof(packet), false) == -EIO);
   assert(!map_conns[0].pktbuf && allocations == 0);
   update_error = -ENOENT;
-  assert(store_packet(NULL, &key, packet, sizeof(packet), false) == 0);
+  assert(store_packet(NULL, 0, &key, packet, sizeof(packet), false) == 0);
   assert(!map_conns[0].pktbuf && allocations == 0);
   update_error = 0;
-  assert(store_packet(NULL, &key, packet, sizeof(packet), false) == 0);
+  assert(store_packet(NULL, 0, &key, packet, sizeof(packet), false) == 0);
   struct packet_buf* buf = (void*)(uintptr_t)map_conns[0].pktbuf;
   unsigned int prior_updates = updates;
   for (int i = 0; i < 3; i++) {
     fail_after = i;
-    assert(store_packet(NULL, &key, packet, sizeof(packet), false) == -ENOMEM);
+    assert(store_packet(NULL, 0, &key, packet, sizeof(packet), false) == -ENOMEM);
     assert((void*)(uintptr_t)map_conns[0].pktbuf == buf);
     assert(buf->queue.len == 1 && buf->size == sizeof(packet));
     assert(allocations == 4);
   }
-  assert(store_packet(NULL, &key, packet, sizeof(packet), false) == 0);
+  assert(store_packet(NULL, 0, &key, packet, sizeof(packet), false) == 0);
   assert(buf->queue.len == 2 && updates == prior_updates);
   packet_buf_free(buf);
   map_conns[0].pktbuf = 0;
@@ -196,26 +212,45 @@ static void test_store_packet(void) {
   assert(allocations == 0);
 }
 
-static void test_routine_allocations(void) {
-  // Fail either allocation for either connection. Already queued removals must
-  // be cleaned up, while unqueued buffers must remain owned by the map.
-  for (int fail = 0; fail < 4; fail++) {
-    for (unsigned int i = 0; i < 2; i++) {
-      struct conn_tuple key = {.local_port = i + 1};
-      struct packet_buf* buf = packet_buf_new(&key);
-      assert(buf && packet_buf_push(buf, packet, sizeof(packet), false) == 0);
-      map_conns[i] = (struct connection){.state = CONN_IDLE, .pktbuf = (__u64)(uintptr_t)buf};
-      present[i] = true;
-    }
-    fail_after = fail;
-    assert(do_routine(0, "lo") == -ENOMEM);
-    for (unsigned int i = 0; i < 2; i++) {
-      assert(present[i] == (i >= (unsigned int)fail / 2));
-      if (present[i]) packet_buf_free((void*)(uintptr_t)map_conns[i].pktbuf);
-      present[i] = false;
-    }
-    assert(allocations == 0);
-  }
+static void test_timeout_ownership(void) {
+  struct conn_tuple key = {.local_port = 1};
+  struct handle_rb_event_ctx ctx = {.stopping = true};
+  present[0] = true;
+  map_conns[0] = (struct connection){.state = CONN_SYN_SENT};
+
+  // An ACK during first-buffer publication must not restore SYN_SENT.
+  ack_before_update = true;
+  assert(store_packet(NULL, 0, &key, packet, sizeof(packet), false) == 0);
+  assert(map_conns[0].state == CONN_ESTABLISHED && !map_conns[0].pktbuf && allocations == 0);
+
+  map_conns[0].state = CONN_SYN_SENT;
+  assert(store_packet(NULL, 0, &key, packet, sizeof(packet), false) == 0);
+  struct rb_item pending = {.type = RB_ITEM_CONSUME_PKTBUF, .pktbuf = map_conns[0].pktbuf};
+  update_error = -EIO;
+  assert(do_routine(0, 0, "lo") == -EIO);
+  assert(map_conns[0].pktbuf == pending.pktbuf && allocations == 4 && sends == 0);
+  update_error = 0;
+
+  // The ACK transfers ownership to the pending event. The stale timeout
+  // must neither free the buffer nor send a reset.
+  ack_before_update = true;
+  assert(do_routine(0, 0, "lo") == 0);
+  assert(map_conns[0].state == CONN_ESTABLISHED && !map_conns[0].pktbuf);
+  assert(allocations == 4 && sends == 0);
+  assert(handle_rb_event(&ctx, &pending, sizeof(pending)) == 0 && allocations == 0);
+
+  // An uncontested timeout releases the buffer and resets exactly once.
+  map_conns[0].state = CONN_SYN_SENT;
+  assert(store_packet(NULL, 0, &key, packet, sizeof(packet), false) == 0);
+  assert(do_routine(0, 0, "lo") == 0);
+  assert(map_conns[0].state == CONN_IDLE && !map_conns[0].pktbuf);
+  assert(allocations == 0 && sends == 1);
+
+  // Deleting one idle entry must not skip its successor.
+  map_conns[1] = (struct connection){.state = CONN_IDLE};
+  present[1] = true;
+  assert(do_routine(0, 0, "lo") == 0);
+  assert(!present[0] && !present[1] && sends == 1);
 }
 
 static void test_ring_buffer_events(void) {
@@ -255,7 +290,7 @@ int main(void) {
   log_set_verbosity(-1);
   test_packet_allocations();
   test_store_packet();
-  test_routine_allocations();
+  test_timeout_ownership();
   test_ring_buffer_events();
   test_retire_unmatched();
   puts("memory allocation tests passed");

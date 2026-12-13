@@ -121,7 +121,8 @@ int egress_handler(struct __sk_buff* skb) {
   if (unlikely(!conn)) {
     if (settings->handshake.interval == 0) return TC_ACT_STOLEN;  // passive mode
     struct connection conn_value = conn_init(settings, tstamp);
-    try_shot(bpf_map_update_elem(&mimic_conns, &conn_key, &conn_value, BPF_ANY));
+    // Another CPU may already have created the connection.
+    bpf_map_update_elem(&mimic_conns, &conn_key, &conn_value, BPF_NOEXIST);
     conn = try_p_shot(bpf_map_lookup_elem(&mimic_conns, &conn_key));
   }
 
@@ -134,6 +135,10 @@ int egress_handler(struct __sk_buff* skb) {
   __u32 random = bpf_get_prandom_u32();
 
   bpf_spin_lock(&conn->lock);
+  if (unlikely(conn->retiring)) {
+    bpf_spin_unlock(&conn->lock);
+    return TC_ACT_SHOT;
+  }
   if (likely(conn->state == CONN_ESTABLISHED)) {
     padding = conn_padding(conn, conn->seq, conn->ack_seq);
     if (conn->peer_window < DEFAULT_WINDOW / 2) {
@@ -153,10 +158,12 @@ int egress_handler(struct __sk_buff* skb) {
         // TODO: send control packet directly by mangling current packet when "critical". Wonder if
         // this would have any effect though.
         send_ctrl_packet(&conn_key, flags, seq, ack_seq, conn->window);
-        if (critical)
-          return TC_ACT_STOLEN;
-        else
-          bpf_spin_lock(&conn->lock);
+        if (critical) return TC_ACT_STOLEN;
+        bpf_spin_lock(&conn->lock);
+        if (unlikely(conn->retiring || conn->state != CONN_ESTABLISHED)) {
+          bpf_spin_unlock(&conn->lock);
+          return TC_ACT_SHOT;
+        }
       } else if (critical) {
         bpf_spin_unlock(&conn->lock);
         return TC_ACT_STOLEN;

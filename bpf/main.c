@@ -2,6 +2,7 @@
 
 #include <bpf/bpf_helpers.h>
 
+#include "common/conn_update.h"
 #include "common/defs.h"
 #include "common/try.h"
 #include "main.h"
@@ -12,6 +13,19 @@ enum link_type link_type;
 struct mimic_filters_map mimic_filters SEC(".maps");
 struct mimic_conns_map mimic_conns SEC(".maps");
 struct mimic_rb_map mimic_rb SEC(".maps");
+
+// Invoked only through BPF_PROG_RUN, never attached to an interface.
+SEC("tc")
+int update_conn(struct __sk_buff* skb) {
+  struct conn_update update;
+  if (bpf_skb_load_bytes(skb, 0, &update, sizeof(update))) return 0;
+  struct connection* conn = bpf_map_lookup_elem(&mimic_conns, &update.key);
+  if (!conn) return 0;
+  bpf_spin_lock(&conn->lock);
+  bool applied = conn_apply_update(conn, &update);
+  bpf_spin_unlock(&conn->lock);
+  return applied;
+}
 
 int send_ctrl_packet(struct conn_tuple* conn, __be32 flags, __u32 seq, __u32 ack_seq,
                      __u32 window) {

@@ -9,6 +9,7 @@
 
 #include "common/defs.h"
 #include "src/bpf_skel.h"
+#include "src/conn_update.h"
 #include "src/whitelist.h"
 
 #define TEST_PKTBUF 1234
@@ -35,8 +36,13 @@ static int handle_event(void* ctx, void* data, size_t len) {
 int main(void) {
   // An invalid CO-RE target makes NO_CORE tests fail if relocations remain.
   const char* btf_path = getenv("MIMIC_TEST_BTF");
-  LIBBPF_OPTS(bpf_object_open_opts, open_opts,
-              .btf_custom_path = btf_path && *btf_path ? btf_path : NULL);
+  // Older libbpf runtimes can reject a larger options struct from newer
+  // headers. Advertise only the fields this test uses.
+  struct bpf_object_open_opts open_opts = {
+    .sz =
+      offsetof(struct bpf_object_open_opts, btf_custom_path) + sizeof(open_opts.btf_custom_path),
+    .btf_custom_path = btf_path && *btf_path ? btf_path : NULL,
+  };
   struct mimic_bpf* skel = mimic_bpf__open_opts(&open_opts);
   assert(skel);
   skel->bss->link_type = LINK_ETH;
@@ -130,6 +136,69 @@ int main(void) {
     assert(releases == c + 1 && release_type == cases[c].event);
   }
   puts("BPF packet buffer ownership tests passed");
+
+  // Hold the timer's snapshot across the actual XDP program invocation.
+  // Delay ring consumption until after the timeout has tried to commit.
+  int update_fd = bpf_program__fd(skel->progs.update_conn);
+  for (int timeout_first = 0; timeout_first <= 1; timeout_first++) {
+    struct connection snapshot = conn_init(&DEFAULT_SETTINGS, 1), live;
+    snapshot.state = CONN_SYN_RECV;
+    assert(bpf_map_update_elem(conns_fd, &key, &snapshot, BPF_ANY) == 0);
+    assert(update_conn(update_fd, &key, &snapshot, CONN_SET_PKTBUF, TEST_PKTBUF) == 1);
+    assert(bpf_map_lookup_elem_flags(conns_fd, &key, &snapshot, BPF_F_LOCK) == 0);
+    assert(snapshot.pktbuf == TEST_PKTBUF);
+    pkt.tcp = (struct tcphdr){
+      .source = htons(key.remote_port), .dest = htons(key.local_port), .doff = 5, .ack = 1};
+    unsigned int before = releases;
+    if (!timeout_first) assert(bpf_prog_test_run_opts(prog_fd, &opts) == 0);
+    assert(update_conn(update_fd, &key, &snapshot, CONN_TIMEOUT, 2) == timeout_first);
+    assert(update_conn(update_fd, &key, &snapshot, CONN_TIMEOUT, 2) == 0);
+    if (timeout_first) assert(bpf_prog_test_run_opts(prog_fd, &opts) == 0);
+    assert(bpf_map_lookup_elem_flags(conns_fd, &key, &live, BPF_F_LOCK) == 0);
+    assert(live.state == (timeout_first ? CONN_IDLE : CONN_ESTABLISHED));
+    assert(!live.pktbuf && ring_buffer__consume(rb) >= 0);
+    assert(releases == before + !timeout_first);
+    if (!timeout_first) assert(release_type == RB_ITEM_CONSUME_PKTBUF);
+  }
+  puts("BPF handshake timeout ownership tests passed");
+
+  // A retransmitted SYN refreshes the deadline without changing the state.
+  struct connection prior = conn_init(&DEFAULT_SETTINGS, 1), refreshed;
+  prior.state = CONN_SYN_RECV;
+  prior.ack_seq = 101;
+  pkt.tcp.syn = 1;
+  pkt.tcp.ack = 0;
+  pkt.tcp.seq = htonl(100);
+  assert(bpf_map_update_elem(conns_fd, &key, &prior, BPF_ANY) == 0);
+  assert(bpf_prog_test_run_opts(prog_fd, &opts) == 0);
+  assert(update_conn(update_fd, &key, &prior, CONN_TIMEOUT, 2) == 0);
+  assert(bpf_map_lookup_elem_flags(conns_fd, &key, &refreshed, BPF_F_LOCK) == 0);
+  assert(refreshed.state == CONN_SYN_RECV && refreshed.retry_tstamp != prior.retry_tstamp);
+  assert(ring_buffer__consume(rb) >= 0);
+
+  // A new SYN wins against a pending idle removal, but cannot revive an
+  // entry that was already claimed for deletion.
+  prior = conn_init(&DEFAULT_SETTINGS, 1);
+  assert(bpf_map_update_elem(conns_fd, &key, &prior, BPF_ANY) == 0);
+  assert(bpf_prog_test_run_opts(prog_fd, &opts) == 0);
+  assert(update_conn(update_fd, &key, &prior, CONN_RETIRE, 2) == 0);
+  assert(bpf_map_update_elem(conns_fd, &key, &prior, BPF_ANY) == 0);
+  assert(update_conn(update_fd, &key, &prior, CONN_RETIRE, 2) == 1);
+  assert(bpf_prog_test_run_opts(prog_fd, &opts) == 0);
+  assert(bpf_map_lookup_elem_flags(conns_fd, &key, &refreshed, BPF_F_LOCK) == 0);
+  assert(refreshed.state == CONN_IDLE && refreshed.retiring);
+  assert(ring_buffer__consume(rb) >= 0);
+
+  // A keepalive changes only its own fields, even if egress advanced seq
+  // after the timer's lookup. Its new deadline invalidates the old timeout.
+  prior.state = CONN_ESTABLISHED;
+  refreshed = prior;
+  refreshed.seq++;
+  assert(bpf_map_update_elem(conns_fd, &key, &refreshed, BPF_ANY) == 0);
+  assert(update_conn(update_fd, &key, &prior, CONN_KEEPALIVE, 2) == 1);
+  assert(update_conn(update_fd, &key, &prior, CONN_TIMEOUT, 3) == 0);
+  assert(bpf_map_lookup_elem_flags(conns_fd, &key, &refreshed, BPF_F_LOCK) == 0);
+  assert(refreshed.keepalive_sent && refreshed.reset_tstamp == 2 && refreshed.seq == 1);
 
   const struct {
     __u8 len, bytes[40];

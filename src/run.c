@@ -36,6 +36,7 @@
 #include "common/defs.h"
 #include "common/log.h"
 #include "common/try.h"
+#include "conn_update.h"
 #include "log.h"
 #include "main.h"
 #include "nl.h"
@@ -236,9 +237,9 @@ static inline int send_ctrl_packet(struct conn_tuple* conn, __be32 flags, __u32 
   return handle_send_ctrl_packet(&s, ifname);
 }
 
-static int store_packet(struct bpf_map* conns, struct conn_tuple* conn_key, const char* data,
-                        __u16 len, bool l4_csum_partial) {
-  int retcode;
+static int store_packet(struct bpf_map* conns, int update_fd, struct conn_tuple* conn_key,
+                        const char* data, __u16 len, bool l4_csum_partial) {
+  int retcode = 0;
   struct connection conn = {};
   struct packet_buf* new_buf = NULL;
   try2(bpf_map__lookup_elem(conns, conn_key, sizeof(*conn_key), &conn, sizeof(conn), BPF_F_LOCK));
@@ -250,14 +251,15 @@ static int store_packet(struct bpf_map* conns, struct conn_tuple* conn_key, cons
     return 0;
   }
 
-  if (!conn.pktbuf) {
-    new_buf = try2_p(packet_buf_new(conn_key));
-    conn.pktbuf = (__u64)(uintptr_t)new_buf;
-  }
-  try2(packet_buf_push((struct packet_buf*)(uintptr_t)conn.pktbuf, data, len, l4_csum_partial));
-  if (new_buf)
-    try2(bpf_map__update_elem(conns, conn_key, sizeof(*conn_key), &conn, sizeof(conn),
-                              BPF_EXIST | BPF_F_LOCK));
+  // Only this event loop dereferences buffers. If XDP detached this one,
+  // its release event cannot run until we finish processing this packet.
+  if (conn.pktbuf)
+    return packet_buf_push((struct packet_buf*)(uintptr_t)conn.pktbuf, data, len, l4_csum_partial);
+
+  new_buf = try2_p(packet_buf_new(conn_key));
+  try2(packet_buf_push(new_buf, data, len, l4_csum_partial));
+  if (!try2(update_conn(update_fd, conn_key, &conn, CONN_SET_PKTBUF, (__u64)(uintptr_t)new_buf)))
+    goto cleanup;
   return 0;
 cleanup:
   if (retcode == -ENOENT) {
@@ -265,7 +267,6 @@ cleanup:
              _("connection released when attempting to store packet; freeing packet buffer"));
     retcode = 0;
   }
-  // Existing buffers still belong to the map or a pending ring buffer event.
   packet_buf_free(new_buf);
   return retcode;
 }
@@ -303,6 +304,7 @@ static int retire_unmatched(int conns_fd, int whitelist_fd, const char* ifname) 
 
 struct handle_rb_event_ctx {
   struct bpf_map* conns;
+  int update_fd;
   const char* ifname;
   const struct whitelist* active;
   bool stopping;
@@ -352,8 +354,8 @@ static int handle_rb_event(void* data_ctx, void* data, size_t data_sz) {
       log_conn(LOG_DEBUG, conn, _("userspace received packet, udp.len=%u, csum_partial=%d"),
                item->store_packet.len, item->store_packet.l4_csum_partial);
       if (item->store_packet.len > data_sz - sizeof(*item)) break;
-      ret = store_packet(ctx->conns, conn, (char*)(item + 1), item->store_packet.len,
-                         item->store_packet.l4_csum_partial);
+      ret = store_packet(ctx->conns, ctx->update_fd, conn, (char*)(item + 1),
+                         item->store_packet.len, item->store_packet.l4_csum_partial);
       break;
     case RB_ITEM_CONSUME_PKTBUF:
       name = N_("consuming packet buffer");
@@ -378,27 +380,22 @@ static int handle_rb_event(void* data_ctx, void* data, size_t data_sz) {
 }
 
 // Retry, keepalive, cleanup
-static int do_routine(int conns_fd, const char* ifname) {
-  struct _conn_to_free {
-    struct conn_tuple key;
-    struct packet_buf* buf;
-  };
-
-  int retcode = 0;
-
+static int do_routine(int conns_fd, int update_fd, const char* ifname) {
   struct timespec ts;
   clock_gettime(CLOCK_BOOTTIME, &ts);
   __u64 tstamp = ts.tv_sec * SECOND + ts.tv_nsec;
 
-  struct queue free_queue = {};
-  struct conn_tuple key;
+  struct conn_tuple next;
   struct connection conn;
   struct bpf_map_iter iter = {.map_fd = conns_fd, .map_name = "mimic_conns"};
-
-  while (try2(bpf_map_iter_next(&iter, &key))) {
+  int more = try(bpf_map_iter_next(&iter, &next));
+  while (more) {
+    struct conn_tuple key = next;
+    // Advance before removal so deleting the current key cannot restart the walk.
+    more = try(bpf_map_iter_next(&iter, &next));
     bool reset = false, remove = false;
-    try2(bpf_map_lookup_elem_flags(conns_fd, &key, &conn, BPF_F_LOCK),
-         _("failed to get value from map '%s': %s"), "mimic_conns", strret);
+    try(bpf_map_lookup_elem_flags(conns_fd, &key, &conn, BPF_F_LOCK),
+        _("failed to get value from map '%s': %s"), "mimic_conns", strret);
 
     int retry_secs = time_diff(SECOND, tstamp, conn.retry_tstamp);
     switch (conn.state) {
@@ -433,12 +430,10 @@ static int do_routine(int conns_fd, const char* ifname) {
           if (conn.settings.keepalive.interval <= 0) {
             reset = true;
           } else if (conn.retry_tstamp >= conn.reset_tstamp) {
+            if (!try(update_conn(update_fd, &key, &conn, CONN_KEEPALIVE, tstamp))) continue;
             log_conn(LOG_DEBUG, &key, _("sending keepalive"));
-            conn.reset_tstamp = tstamp;
-            conn.keepalive_sent = true;
             send_ctrl_packet(&key, TCP_FLAG_ACK | conn_max_window(&conn), conn.seq - 1,
                              conn.ack_seq, conn.window, ifname);
-            bpf_map_update_elem(conns_fd, &key, &conn, BPF_EXIST | BPF_F_LOCK);
           } else {
             int reset_secs = time_diff(SECOND, tstamp, conn.reset_tstamp);
             if (reset_secs >= conn.settings.keepalive.retry * conn.settings.keepalive.interval) {
@@ -454,40 +449,24 @@ static int do_routine(int conns_fd, const char* ifname) {
       default: break;
     }
 
+    if (!reset && !remove) continue;
+
+    // A racing ACK or reset can hand pktbuf to the ring after our lookup.
+    // Only the winner of the locked transition may release it or send RST.
+    if (!try(update_conn(update_fd, &key, &conn, remove ? CONN_RETIRE : CONN_TIMEOUT, tstamp)))
+      continue;
+    if (remove) {
+      try(bpf_map_lookup_and_delete_elem_flags(conns_fd, &key, &conn, BPF_F_LOCK));
+      log_conn(LOG_DEBUG, &key, _("connection removed"));
+    }
+    packet_buf_free((struct packet_buf*)(uintptr_t)conn.pktbuf);
     if (reset) {
-      if (!remove) {
-        struct packet_buf* orig_pktbuf = (typeof(orig_pktbuf))(uintptr_t)conn.pktbuf;
-        conn.pktbuf = 0;
-        conn_reset(&conn, tstamp);
-        bpf_map_update_elem(conns_fd, &key, &conn, BPF_EXIST | BPF_F_LOCK);
-        packet_buf_free(orig_pktbuf);
-      }
+      if (!remove) conn_reset(&conn, tstamp);
       log_destroy(LOG_WARN, &key, DESTROY_TIMED_OUT, conn_cooldown_display(&conn));
       send_ctrl_packet(&key, TCP_FLAG_RST, conn.seq, 0, 0, ifname);
     }
-    if (remove) {
-      struct _conn_to_free* item = try2_p(malloc(sizeof(*item)));
-      item->key = key;
-      item->buf = (struct packet_buf*)(uintptr_t)conn.pktbuf;
-      retcode = queue_push(&free_queue, item, free);
-      if (retcode < 0) {
-        free(item);
-        goto cleanup;
-      }
-      log_conn(LOG_DEBUG, &key, _("connection removed"));
-    }
   }
-
-  retcode = 0;
-cleanup:;
-  struct queue_node* node;
-  while ((node = queue_pop(&free_queue))) {
-    struct _conn_to_free* item = node->data;
-    bpf_map_delete_elem(conns_fd, &item->key);
-    packet_buf_free(item->buf);
-    queue_node_free(node);
-  }
-  return retcode;
+  return 0;
 }
 
 #define EPOLL_MAX_EVENTS 10
@@ -675,6 +654,7 @@ static inline int run_bpf(struct run_args* args, const struct run_args* base, in
   __u32 prog_len = sizeof(prog_info), map_len = sizeof(map_info);
   _get_map_id(mimic_rb);
   ctx.conns = skel->maps.mimic_conns;
+  ctx.update_fd = try2(bpf_program__fd(skel->progs.update_conn));
   rb = try2_p(ring_buffer__new(mimic_rb_fd, handle_rb_event, &ctx, NULL),
               _("failed to attach BPF ring buffer '%s': %s"), "mimic_rb", strret);
 
@@ -767,7 +747,8 @@ static inline int run_bpf(struct run_args* args, const struct run_args* base, in
           retire_pending = retire_unmatched(mimic_conns_fd, active.fd, ifname) < 0;
           if (retire_pending) continue;
         }
-        retcode = do_routine(mimic_conns_fd, ifname);
+        retcode = do_routine(mimic_conns_fd, ctx.update_fd, ifname);
+        if (retcode < 0) log_error(_("connection maintenance failed: %s"), strerror(-retcode));
 
       } else if (events[i].data.fd == active.rtnl) {
         retcode = whitelist_update_addrs(&active, ifindex);

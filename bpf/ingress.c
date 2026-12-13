@@ -203,8 +203,9 @@ int ingress_handler(struct xdp_md* xdp) {
       struct rb_item* pktbuf_item = reserve_pktbuf(conn);
       bool have_pktbuf_item = ringbuf_reserved(pktbuf_item);
       bpf_spin_lock(&conn->lock);
-      if (unlikely(conn->pktbuf && !have_pktbuf_item)) {
+      if (unlikely(conn->retiring || (conn->pktbuf && !have_pktbuf_item))) {
         bpf_spin_unlock(&conn->lock);
+        if (have_pktbuf_item) bpf_ringbuf_discard(pktbuf_item, 0);
         return XDP_DROP;
       }
       swap(pktbuf, conn->pktbuf);
@@ -228,7 +229,7 @@ int ingress_handler(struct xdp_md* xdp) {
       return XDP_DROP;
     }
     struct connection conn_value = conn_init(settings, tstamp);
-    try_drop(bpf_map_update_elem(&mimic_conns, &conn_key, &conn_value, BPF_ANY));
+    bpf_map_update_elem(&mimic_conns, &conn_key, &conn_value, BPF_NOEXIST);
     conn = try_p_drop(bpf_map_lookup_elem(&mimic_conns, &conn_key));
   }
 
@@ -258,8 +259,10 @@ int ingress_handler(struct xdp_md* xdp) {
   bpf_spin_lock(&conn->lock);
   // Recheck under the lock: userspace may have installed a buffer after the
   // reservation check. Leave it attached until a release event can be queued.
-  if (unlikely(conn->pktbuf && !have_pktbuf_item)) {
+  if (unlikely(conn->retiring || (conn->pktbuf && !have_pktbuf_item))) {
     bpf_spin_unlock(&conn->lock);
+    if (have_ctrl_item) bpf_ringbuf_discard(ctrl_item, 0);
+    if (have_pktbuf_item) bpf_ringbuf_discard(pktbuf_item, 0);
     return XDP_DROP;
   }
 
