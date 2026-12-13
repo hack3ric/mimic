@@ -21,6 +21,7 @@ setup() {
   first=$(strip_ip_cidr "${veth_ipv4[0]}")
   second=$(strip_ip_cidr "${veth_ipv4[1]}")
   client=(ip netns exec "${netns[0]}")
+  client_if=${veth[0]}
   server=(ip netns exec "${netns[1]}")
   pids=()
 }
@@ -45,14 +46,14 @@ wait_for() {
 }
 
 start_client() {
-  "${client[@]}" "$mimic" run "${veth[0]}" -xskb $MIMIC_TEST_EXTRA_ARGS "$@" >"$log" 2>&1 &
+  "${client[@]}" "$mimic" run "$client_if" -xskb $MIMIC_TEST_EXTRA_ARGS "$@" >"$log" 2>&1 &
   pid=$!
   pids+=("$pid")
   wait_for grep -q "successfully deployed" "$log"
 }
 
 show_client() {
-  "${client[@]}" "$mimic" show "${veth[0]}" "$@"
+  "${client[@]}" "$mimic" show "$client_if" "$@"
 }
 
 has_filter() {
@@ -122,6 +123,33 @@ reload() {
   has_filter "local=$first:1003"
 }
 
+@test "a failed wildcard address dump keeps the previous filters active" {
+  client_if=mdump0
+  "${client[@]}" ip link add "$client_if" index 1000 type dummy
+  "${client[@]}" ip link set "$client_if" up
+  echo "filter=remote=$second:1001" >"$conf"
+  start_client -F "$conf"
+
+  # A strict address dump for a missing interface returns -ENODEV in NLMSG_DONE.
+  "${client[@]}" ip link del "$client_if"
+  echo "filter=local=0.0.0.0:1002" >"$conf"
+  reload "configuration reload failed"
+  grep -q "failed to prepare wildcard filters" "$log"
+
+  # Reuse the index so show can find the daemon's lock file and active map.
+  "${client[@]}" ip link add "$client_if" index 1000 type dummy
+  has_filter "remote=$second:1001"
+}
+
+@test "reload collects the worker when the launcher ignored SIGCHLD" {
+  client+=(env --ignore-signal=CHLD)
+  : >"$conf"
+  start_client -F "$conf"
+  echo "filter=local=$first:1006" >"$conf"
+  reload
+  has_filter "local=$first:1006"
+}
+
 @test "SIGHUP without a file warns and keeps the daemon running" {
   start_client -flocal="$first:1001"
   reload "ignoring SIGHUP"
@@ -163,7 +191,7 @@ block_reload() {
   pids=()
 }
 
-@test "reload preserves matching traffic and retires a connection only after its last match disappears" {
+@test "reload updates BPF tracing and preserves traffic until the last matching filter disappears" {
   local received="$BATS_TEST_TMPDIR/received" peer_log="$BATS_TEST_TMPDIR/peer.log"
   local port1 port2 before
   port1=$(generate_port)
@@ -171,7 +199,7 @@ block_reload() {
   "${server[@]}" "$mimic" run "${veth[1]}" -xskb $MIMIC_TEST_EXTRA_ARGS \
     -flocal="$second:$port2" >"$peer_log" 2>&1 &
   pids+=("$!")
-  echo "filter=local=$first:$port1" >"$conf"
+  printf 'filter=local=%s:%s\nlog.verbosity=info\n' "$first" "$port1" >"$conf"
   start_client -F "$conf"
   wait_for grep -q "successfully deployed" "$peer_log"
   "${server[@]}" socat -u "udp4-recv:$port2" - >"$received" &
@@ -185,12 +213,15 @@ block_reload() {
   grep -q before "$received"
   before=$(show_client -c)
   [[ "$before" == *"Established"* ]]
+  [[ $(<"$log") != *"sent - len="* ]]
   printf 'filter=remote=%s:%s\npadding=8\nlog.verbosity=trace\n' "$second" "$port2" >"$conf"
   reload
   [ "$(show_client -c)" = "$before" ]
-  echo after | "${client[@]}" socat -u - "udp4-sendto:$second:$port2,sourceport=$port1"
-  wait_for grep -q after "$received"
-  wait_for grep -q "sent - len=" "$log"
+  local payload=after
+  printf '%s' "$payload" | "${client[@]}" socat -u - "udp4-sendto:$second:$port2,sourceport=$port1"
+  wait_for grep -q "$payload" "$received"
+  # Only the BPF program logs data packets. Userspace control packets have length zero.
+  wait_for grep -q "sent - len=${#payload}," "$log"
   : >"$conf"
   reload
   [[ "$(show_client -c)" == *"no active connection"* ]]
