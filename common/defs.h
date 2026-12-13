@@ -258,8 +258,11 @@ static inline bool ip_is_wildcard(const struct in6_addr* ip) {
          __builtin_memcmp(ip, &IPV6_ANY, sizeof(*ip)) == 0;
 }
 
+// Reserve one entry for the defaults belonging to this filter set.
+#define WHITELIST_ENTRIES (65536 + 1)
+
 struct filter {
-  enum { O_LOCAL, O_REMOTE } origin : 16;
+  enum { O_LOCAL, O_REMOTE, O_SETTINGS } origin : 16;
   __u16 port;
   struct in6_addr ip;
 };

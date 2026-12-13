@@ -9,6 +9,7 @@
 
 #include "common/defs.h"
 #include "src/bpf_skel.h"
+#include "src/whitelist.h"
 
 #define TEST_PKTBUF 1234
 
@@ -73,8 +74,11 @@ int main(void) {
   struct filter_info info = {.settings = DEFAULT_SETTINGS};
   int conns_fd = bpf_map__fd(skel->maps.mimic_conns);
   int prog_fd = bpf_program__fd(skel->progs.ingress_handler);
-  assert(bpf_map__update_elem(skel->maps.mimic_whitelist, &f, sizeof(f), &info, sizeof(info),
-                              BPF_ANY) == 0);
+  int whitelist_fd = whitelist_create();
+  assert(whitelist_fd >= 0);
+  assert(bpf_map_update_elem(whitelist_fd, &f, &info, BPF_ANY) == 0);
+  assert(whitelist_activate(bpf_map__fd(skel->maps.mimic_filters), whitelist_fd) == 0);
+  close(whitelist_fd);
   LIBBPF_OPTS(bpf_test_run_opts, opts, .data_in = &pkt,
               .data_size_in = offsetof(typeof(pkt), options));
   const struct {

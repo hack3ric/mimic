@@ -15,7 +15,7 @@ struct ip_delta_list {
 
 int ip_delta_list_add(struct ip_delta_list** list, bool removed, struct in6_addr ip);
 void ip_delta_list_destroy(struct ip_delta_list** list);
-int ip_delta_list_apply(struct ip_delta_list* list, struct bpf_map* mimic_whitelist,
+int ip_delta_list_apply(struct ip_delta_list* list, int whitelist_fd,
                         struct filter_node** wildcards, size_t wildcards_count);
 
 int get_l2_kind(const char* ifname);

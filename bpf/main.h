@@ -10,13 +10,21 @@
 extern int log_verbosity;
 extern enum link_type link_type;
 
-extern struct mimic_whitelist_map {
+struct mimic_whitelist_map {
   __uint(type, BPF_MAP_TYPE_HASH);
-  __uint(max_entries, 65536);
+  __uint(max_entries, WHITELIST_ENTRIES);
   __uint(map_flags, BPF_F_NO_PREALLOC);
-  __type(key, struct filter);
-  __type(value, struct filter_info);
-} mimic_whitelist;
+  // Older Clang versions emit only forward declarations for nested map types.
+  __uint(key_size, sizeof(struct filter));
+  __uint(value_size, sizeof(struct filter_info));
+};
+
+extern struct mimic_filters_map {
+  __uint(type, BPF_MAP_TYPE_ARRAY_OF_MAPS);
+  __uint(max_entries, 1);
+  __type(key, __u32);
+  __array(values, struct mimic_whitelist_map);
+} mimic_filters;
 
 extern struct mimic_conns_map {
   __uint(type, BPF_MAP_TYPE_HASH);
@@ -56,8 +64,11 @@ static __always_inline struct filter_settings* matches_whitelist(QUARTET_DEF) {
   local.ip = ipv4 ? ipv4_mapped(ipv4->saddr) : ipv6 ? ipv6->saddr : IP_ANY;
   remote.ip = ipv4 ? ipv4_mapped(ipv4->daddr) : ipv6 ? ipv6->daddr : IP_ANY;
 
-  struct filter_info* result = bpf_map_lookup_elem(&mimic_whitelist, &local);
-  result = result ?: bpf_map_lookup_elem(&mimic_whitelist, &remote);
+  __u32 index = 0;
+  void* whitelist = bpf_map_lookup_elem(&mimic_filters, &index);
+  if (!whitelist) return NULL;
+  struct filter_info* result = bpf_map_lookup_elem(whitelist, &local);
+  result = result ?: bpf_map_lookup_elem(whitelist, &remote);
   return result ? &result->settings : NULL;
 }
 

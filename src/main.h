@@ -62,7 +62,8 @@ struct lock_content {
   pid_t pid;
   enum link_type link_type;
   int egress_id, ingress_id;
-  int whitelist_id, conns_id;
+  int filters_id, conns_id;
+  int whitelist_id;  // Older instances store a direct map ID and defaults in the lock.
   struct filter_settings settings;
 };
 
