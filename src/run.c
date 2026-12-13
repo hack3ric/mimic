@@ -577,6 +577,11 @@ static inline int run_bpf(struct run_args* args, const struct run_args* base, in
   sigaddset(&mask, SIGHUP);
   try2_e(sigprocmask(SIG_BLOCK, &mask, NULL), _("error setting signal mask: %s"), strret);
 
+  // An inherited SIG_IGN would auto-reap reload workers before waitpid().
+  struct sigaction child_action = {.sa_handler = SIG_DFL};
+  sigemptyset(&child_action.sa_mask);
+  try2_e(sigaction(SIGCHLD, &child_action, NULL), _("failed to reset SIGCHLD: %s"), strret);
+
   skel = try2_p(mimic_bpf__open(), _("failed to open BPF program: %s"), strret);
 
 #ifdef MIMIC_CHECKSUM_HACK_kprobe
