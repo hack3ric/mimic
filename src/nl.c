@@ -95,7 +95,14 @@ int rtnl_get_addrs(unsigned int ifindex, struct ip_delta_list** ips) {
                        _("failed to recv from rtnetlink socket: %s"), strret)) > 0) {
     for (struct nlmsghdr* nlh = (typeof(nlh))buf; NLMSG_OK(nlh, len); nlh = NLMSG_NEXT(nlh, len)) {
       if (nlh->nlmsg_flags & NLM_F_DUMP_INTR) cleanup(-EINTR, _("address dump interrupted"));
-      if (nlh->nlmsg_type == NLMSG_DONE) goto done;
+      if (nlh->nlmsg_type == NLMSG_DONE) {
+        int status;
+        if (nlh->nlmsg_len < NLMSG_LENGTH(sizeof(status)))
+          cleanup(-EBADMSG, _("missing address dump status"));
+        memcpy(&status, NLMSG_DATA(nlh), sizeof(status));
+        if (status != 0) cleanup(status < 0 ? status : -EBADMSG);
+        return 0;
+      }
       if (nlh->nlmsg_type == NLMSG_ERROR) {
         struct nlmsgerr* e = NLMSG_DATA(nlh);
         cleanup(-abs(e->error), _("received netlink error: %s"), strerror(abs(e->error)));
@@ -122,8 +129,6 @@ int rtnl_get_addrs(unsigned int ifindex, struct ip_delta_list** ips) {
     }
   }
   cleanup(-EIO, _("incomplete address dump"));
-done:
-  return 0;
 cleanup:
   ip_delta_list_destroy(ips);
   return retcode;
