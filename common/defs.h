@@ -407,12 +407,12 @@ static __always_inline __be32 conn_max_window(struct connection* conn) {
   return conn->settings.max_window ? TCP_MAX_WINDOW : 0;
 }
 
-#define SECOND 1000000000ul
-#define MILISECOND 1000000ul
+#define SECOND 1000000000ull
+#define MILISECOND 1000000ull
 
-static __always_inline __u32 time_diff(__u64 unit, __u64 a, __u64 b) {
-  if (a <= b) return 0;
-  return (a - b) / unit + !!((a - b) % unit < unit / 2);
+// Count only complete units so a timeout cannot fire before its deadline.
+static __always_inline __u64 time_diff(__u64 unit, __u64 now, __u64 start) {
+  return now > start ? (now - start) / unit : 0;
 }
 
 struct send_options {

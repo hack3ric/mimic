@@ -380,11 +380,7 @@ static int handle_rb_event(void* data_ctx, void* data, size_t data_sz) {
 }
 
 // Retry, keepalive, cleanup
-static int do_routine(int conns_fd, int update_fd, const char* ifname) {
-  struct timespec ts;
-  clock_gettime(CLOCK_BOOTTIME, &ts);
-  __u64 tstamp = ts.tv_sec * SECOND + ts.tv_nsec;
-
+static int do_routine(int conns_fd, int update_fd, const char* ifname, __u64 tstamp) {
   struct conn_tuple next;
   struct connection conn;
   struct bpf_map_iter iter = {.map_fd = conns_fd, .map_name = "mimic_conns"};
@@ -397,36 +393,35 @@ static int do_routine(int conns_fd, int update_fd, const char* ifname) {
     try(bpf_map_lookup_elem_flags(conns_fd, &key, &conn, BPF_F_LOCK),
         _("failed to get value from map '%s': %s"), "mimic_conns", strret);
 
-    int retry_secs = time_diff(SECOND, tstamp, conn.retry_tstamp);
+    __u64 retry_secs = time_diff(SECOND, tstamp, conn.retry_tstamp);
     switch (conn.state) {
       case CONN_IDLE:
         if (time_diff(SECOND, tstamp, conn.stale_tstamp) >= conn_cooldown(&conn) * 2) remove = true;
         break;
-      case CONN_SYN_SENT:
-        if (retry_secs >= (conn.settings.handshake.retry + 1) * conn.settings.handshake.interval) {
+      case CONN_SYN_SENT: {
+        __u32 interval = conn.settings.handshake.interval;
+        if (retry_secs >= (conn.settings.handshake.retry + 1) * interval) {
           reset = true;
-        } else if (retry_secs != 0 && retry_secs % conn.settings.handshake.interval == 0) {
+        } else if (retry_secs != 0 && retry_secs % interval == 0) {
           log_conn(LOG_INFO, &key, _("retry sending SYN"));
           send_ctrl_packet(&key, TCP_FLAG_SYN | conn_max_window(&conn), conn.seq - 1, 0,
                            conn.window, ifname);
         }
         break;
+      }
       case CONN_SYN_RECV: {
         const struct filter_handshake* h = &conn.settings.handshake;
         // Passive mode disables initiation, but the peer still needs time to ACK.
-        if (h->interval == 0) {
-          __u64 timeout = (__u64)(h->retry + 1) * DEFAULT_SETTINGS.handshake.interval * SECOND;
-          reset = tstamp >= conn.retry_tstamp + timeout;
-        } else {
-          reset = retry_secs >= (h->retry + 1) * h->interval;
-        }
+        __u32 interval = h->interval ?: DEFAULT_SETTINGS.handshake.interval;
+        reset = retry_secs >= (h->retry + 1) * interval;
         break;
       }
       case CONN_ESTABLISHED:
         if (conn.settings.keepalive.stale > 0 &&
             time_diff(SECOND, tstamp, conn.stale_tstamp) >= (__u32)conn.settings.keepalive.stale) {
           reset = remove = true;
-        } else if (conn.settings.keepalive.time > 0 && retry_secs >= conn.settings.keepalive.time) {
+        } else if (conn.settings.keepalive.time > 0 &&
+                   retry_secs >= (__u32)conn.settings.keepalive.time) {
           if (conn.settings.keepalive.interval <= 0) {
             reset = true;
           } else if (conn.retry_tstamp >= conn.reset_tstamp) {
@@ -435,10 +430,11 @@ static int do_routine(int conns_fd, int update_fd, const char* ifname) {
             send_ctrl_packet(&key, TCP_FLAG_ACK | conn_max_window(&conn), conn.seq - 1,
                              conn.ack_seq, conn.window, ifname);
           } else {
-            int reset_secs = time_diff(SECOND, tstamp, conn.reset_tstamp);
-            if (reset_secs >= conn.settings.keepalive.retry * conn.settings.keepalive.interval) {
+            __u64 reset_secs = time_diff(SECOND, tstamp, conn.reset_tstamp);
+            __u32 interval = conn.settings.keepalive.interval;
+            if (reset_secs >= conn.settings.keepalive.retry * interval) {
               reset = true;
-            } else if (reset_secs % conn.settings.keepalive.interval == 0) {
+            } else if (reset_secs != 0 && reset_secs % interval == 0) {
               log_conn(LOG_DEBUG, &key, _("sending keepalive"));
               send_ctrl_packet(&key, TCP_FLAG_ACK | conn_max_window(&conn), conn.seq - 1,
                                conn.ack_seq, conn.window, ifname);
@@ -747,7 +743,10 @@ static inline int run_bpf(struct run_args* args, const struct run_args* base, in
           retire_pending = retire_unmatched(mimic_conns_fd, active.fd, ifname) < 0;
           if (retire_pending) continue;
         }
-        retcode = do_routine(mimic_conns_fd, ctx.update_fd, ifname);
+        struct timespec ts;
+        clock_gettime(CLOCK_BOOTTIME, &ts);
+        retcode =
+          do_routine(mimic_conns_fd, ctx.update_fd, ifname, ts.tv_sec * SECOND + ts.tv_nsec);
         if (retcode < 0) log_error(_("connection maintenance failed: %s"), strerror(-retcode));
 
       } else if (events[i].data.fd == active.rtnl) {
