@@ -37,7 +37,9 @@ the helpers, run one suite with `sudo bats tests/startup.bats`.
 
 Group tests by feature in `tests/<feature>.bats`. Describe the expected
 behavior in each `@test` name. Reuse `tests/util.bash` and the network setups
-in `tests/env/`. Add regression cases for fixes. CI sets no coverage percentage.
+in `tests/env/`. Add regression tests for non-trivial fixes. Prefer extending
+existing tests when practical. Avoid redundant coverage.. CI sets no coverage
+percentage.
 
 For kernel or Clang compatibility changes, follow [docs/vm-tests.md](docs/vm-tests.md)
 and run a relevant combination, such as `tools/test-vm run --kernel 6.12 --clang 19`.
