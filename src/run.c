@@ -838,6 +838,7 @@ static inline int lock(const char* restrict lock_path, const char* restrict ifna
 
 int subcmd_run(struct run_args* args) {
   int retcode;
+  log_verbosity = args->verbosity;
 
   int ifindex = if_nametoindex(args->ifname);
   if (!ifindex) ret(-1, _("no interface named '%s'"), args->ifname);
