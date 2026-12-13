@@ -61,6 +61,7 @@ static int parse_host_port(char* str, char** host, __u16* port) {
     ret(-EINVAL, _("invalid port number: '%s'"), port_str);
   *port = _port;
 
+  if (!*str) ret(-EINVAL, _("missing host"));
   if (strchr(str, ':') && (*str != '[' || port_str[-2] != ']'))
     ret(-EINVAL, _("forgot square brackets around an IPv6 address?"));
   else if (*str == '[' && port_str[-2] != ']')
@@ -194,6 +195,8 @@ int parse_filter(char* filter_str, struct filter_list* list, unsigned int* wildc
   char* host;
   __u16 port;
   try(parse_host_port(v, &host, &port));
+  if (strlen(host) >= sizeof(((struct filter_info*)0)->host))
+    ret(-ENAMETOOLONG, _("filter host too long"));
   struct addrinfo* ai_list;
   struct addrinfo hint = {
     .ai_flags = AI_V4MAPPED | AI_ALL,
@@ -201,7 +204,7 @@ int parse_filter(char* filter_str, struct filter_list* list, unsigned int* wildc
     .ai_socktype = SOCK_DGRAM,
     .ai_protocol = IPPROTO_UDP,
   };
-  if ((ret = getaddrinfo(host, 0, &hint, &ai_list)) < 0)
+  if ((ret = getaddrinfo(host, 0, &hint, &ai_list)) != 0)
     ret(-EINVAL, _("cannot get address information: %s"), gai_strerror(ret));
 
   int i = 0;
@@ -213,6 +216,10 @@ int parse_filter(char* filter_str, struct filter_list* list, unsigned int* wildc
     ip_fmt(&addr->sin6_addr, ip_str);
     resolved = resolved || strcmp(host, ip_str) != 0;
     struct filter_node* f = filter_list_add(list);
+    if (!f) {
+      freeaddrinfo(ai_list);
+      return -ENOMEM;
+    }
     f->filter.origin = origin;
     f->filter.ip = addr->sin6_addr;
     f->filter.port = port;
@@ -250,7 +257,7 @@ int parse_xdp_mode(const char* mode) {
   ret(-EINVAL, _("invalid XDP attach mode: '%s'"), mode);
 }
 
-int parse_config_file(FILE* file, struct run_args* args) {
+static int parse_config_file(FILE* file, struct run_args* args) {
   char* line raii(freestrp) = NULL;
   size_t len = 0;
   ssize_t read;
@@ -263,7 +270,7 @@ int parse_config_file(FILE* file, struct run_args* args) {
 
     if (strcmp(k, "log.verbosity") == 0) {
       long parsed = strtol(v, &endptr, 10);
-      if (endptr && endptr != v + strlen(v)) {
+      if (endptr == v || *endptr) {
         if (strcmp(v, "error") == 0)
           parsed = LOG_ERROR;
         else if (strcmp(v, "warn") == 0)
@@ -280,7 +287,7 @@ int parse_config_file(FILE* file, struct run_args* args) {
         if (parsed < LOG_ERROR) parsed = LOG_ERROR;
         if (parsed > LOG_TRACE) parsed = LOG_TRACE;
       }
-      log_verbosity = parsed;
+      args->verbosity = parsed;
 
     } else if (strcmp(k, "link_type") == 0) {
       try(parse_link_type(v, &args->link_type));
@@ -303,7 +310,37 @@ int parse_config_file(FILE* file, struct run_args* args) {
     }
   }
 
-  if (errno) ret(-errno, _("failed to read line: %s"), strerror(errno));
+  if (!feof(file) || ferror(file)) {
+    int err = errno ?: EIO;
+    ret(-err, _("failed to read line: %s"), strerror(err));
+  }
+  return 0;
+}
+
+// The caller owns config, including partially built lists on error. Never
+// resolve inherited settings in the CLI baseline itself.
+int load_config(const struct run_args* base, struct run_args* config, bool startup) {
+  *config = *base;
+  config->filters = (struct filter_list){};
+  for (const struct filter_node* i = base->filters.head; i; i = i->next) {
+    struct filter_node* node = try_p(filter_list_add(&config->filters));
+    node->filter = i->filter;
+    node->info = i->info;
+  }
+
+  if (config->file) {
+    FILE* conf raii(fclosep) = fopen(config->file, "r");
+    if (conf) {
+      try(parse_config_file(conf, config), _("failed to read configuration file"));
+    } else if (startup && errno == ENOENT) {
+      log_warn(_("configuration file %s does not exist"), config->file);
+    } else {
+      int err = errno;
+      ret(-err, _("failed to open configuration file at %s: %s"), config->file, strerror(err));
+    }
+  }
+  for (struct filter_node* i = config->filters.head; i; i = i->next)
+    filter_settings_apply(&i->info.settings, &config->gsettings);
   return 0;
 }
 

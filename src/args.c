@@ -52,6 +52,7 @@ static inline error_t args_parse_opt(int key, char* arg, struct argp_state* stat
       if (strcmp(arg, "run") == 0) {
         args->cmd = CMD_RUN;
         args->run.gsettings = DEFAULT_SETTINGS;
+        args->run.verbosity = log_verbosity;
         return argp_parse_cmd(state, "run", &run_argp, &args->run);
       } else if (strcmp(arg, "show") == 0) {
         args->cmd = CMD_SHOW;
@@ -94,10 +95,15 @@ void filter_list_destroy(struct filter_list* list) {
   free(prev);
 }
 
+void run_args_destroy(struct run_args* args) {
+  filter_list_destroy(&args->filters);
+  *args = (struct run_args){};
+}
+
 void args_destroy(struct args* args) {
   switch (args->cmd) {
     case CMD_NULL:
     case CMD_SHOW: break;
-    case CMD_RUN: filter_list_destroy(&args->run.filters); break;
+    case CMD_RUN: run_args_destroy(&args->run); break;
   }
 }

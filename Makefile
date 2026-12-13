@@ -163,8 +163,12 @@ generate-akms:
 	$(MAKE) -C kmod AKMBUILD
 
 .PHONY: test
-test: build-cli out/test-memory out/test-pktbuf-bpf out/test-epoll-failure
+test: build-cli out/test-config out/test-memory out/test-pktbuf-bpf out/test-epoll-failure
 	MIMIC_TEST_BTF="$(if $(NO_CORE),/dev/null)" bats tests
+
+out/test-config: tests/config.c $(mimic_obj) $(mimic_headers)
+	$(mkdir_p)
+	$(CC) $(CFLAGS) $< $(filter-out src/main.o,$(mimic_obj)) -o $@ $(LDFLAGS)
 
 out/test-memory: tests/memory.c $(mimic_obj) $(mimic_headers)
 	$(mkdir_p)
