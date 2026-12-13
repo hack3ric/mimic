@@ -49,8 +49,8 @@ static const struct argp_option options[] = {
   {"filter", 'f', N_("FILTER"), 0,
    N_("Specify what packets to process. This may be specified for multiple times."), 1},
   {"link-type", 'L', N_("TYPE"), 0,
-   N_("Specify link layer type, can be 'eth' (Ethernet) or 'none' (no L2 header, like PPP "
-      "or TUN). Defaults to 'eth'."),
+   N_("Override link layer detection with 'eth' (Ethernet) or 'none' (no L2 header, like PPP "
+      "or TUN). Required for unrecognized interface types."),
    1},
   {"xdp-mode", 'x', N_("MODE"), 0,
    N_("Force XDP attach mode, either 'skb' or 'native'. Defaults to 'native' if target interface "
@@ -885,22 +885,25 @@ int subcmd_run(struct run_args* args) {
   int ifindex = if_nametoindex(args->ifname);
   if (!ifindex) ret(-1, _("no interface named '%s'"), args->ifname);
 
-  if (args->link_type == LINK_UNKNOWN) {
+  struct run_args config raii(run_args_destroy) = {};
+  try(load_config(args, &config, true));
+  log_set_verbosity(config.verbosity);
+
+  if (config.link_type == LINK_UNKNOWN) {
     int kind = try(get_l2_kind(args->ifname));
     switch (kind) {
       case ARPHRD_ETHER:
-      case ARPHRD_LOOPBACK: args->link_type = LINK_ETH; break;
+      case ARPHRD_LOOPBACK: config.link_type = LINK_ETH; break;
       case ARPHRD_PPP:
-      case ARPHRD_NONE: args->link_type = LINK_NONE; break;
-      default: log_warn(_("unknown link type %d, defaulting to eth"), kind); break;
+      case ARPHRD_NONE: config.link_type = LINK_NONE; break;
+      default:
+        ret(-EOPNOTSUPP,
+            _("unknown link type %d on %s, specify --link-type=eth or --link-type=none"), kind,
+            args->ifname);
     }
+    // Keep the detected default for reloads that omit link_type.
+    args->link_type = config.link_type;
   }
-
-  struct run_args config raii(run_args_destroy) = {};
-  const struct run_args* base = args;
-  try(load_config(base, &config, true));
-  args = &config;
-  log_set_verbosity(args->verbosity);
 
   if (access(MIMIC_RUNTIME_DIR, R_OK | W_OK) < 0) {
     if (errno == ENOENT) {
@@ -916,7 +919,7 @@ int subcmd_run(struct run_args* args) {
   int lock_fd = try(lock(lock_path, args->ifname));
 
   libbpf_set_print(libbpf_print_fn);
-  retcode = run_bpf(args, base, lock_fd, ifindex);
+  retcode = run_bpf(&config, args, lock_fd, ifindex);
   close(lock_fd);
   unlink(lock_path);
   return retcode;

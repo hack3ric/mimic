@@ -49,6 +49,30 @@ add_egress_filter() {
   [ "$(egress_filters)" = "$before" ]
 }
 
+@test "an unrecognized interface requires an explicit link type from the CLI or file" {
+  ip -n "$ns" link add mtun0 type ipip local 192.0.2.1 remote 192.0.2.2 ||
+    skip "IP-in-IP tunnels unavailable"
+  ip -n "$ns" link set mtun0 up
+  local check=(ip netns exec "$ns" "$BATS_TEST_DIRNAME/../out/mimic"
+    run mtun0 -xskb $MIMIC_TEST_EXTRA_ARGS --check)
+
+  run "${check[@]}"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"unknown link type"*"mtun0"*"--link-type"* ]]
+  ip -n "$ns" -details -json link show dev mtun0 | jq -e '.[0].xdp == null'
+  "${tc[@]}" -json qdisc show dev mtun0 | jq -e 'all(.kind != "clsact")'
+
+  run "${check[@]}" --link-type=none
+  [ "$status" -eq 0 ]
+  grep -q "Link Type:.* none" <<<"$output"
+
+  echo "link_type=none" >"$BATS_TEST_TMPDIR/mtun0.conf"
+  run "${check[@]}" -F "$BATS_TEST_TMPDIR/mtun0.conf"
+  [ "$status" -eq 0 ]
+  grep -q "Link Type:.* none" <<<"$output"
+  [[ "$output" != *"unknown link type"* ]]
+}
+
 @test "quiet and verbose flags control the startup overview and address logs" {
   ip -n "$ns" addr add 192.0.2.1/24 dev mstart0
   local check=("${mimic[@]}" $MIMIC_TEST_EXTRA_ARGS -flocal=0.0.0.0:1234 --check)

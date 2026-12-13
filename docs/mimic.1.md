@@ -28,7 +28,7 @@
 : Specify what packets to process. This may be specified for multiple times. (see [**CONFIGURATION/Filters**](#filters))
 
 `-L, --link-type=TYPE`
-: Specify link layer type, can be 'eth' (Ethernet) or 'none' (no L2 header, like PPP or TUN). Defaults to 'eth'.
+: Override automatic link-layer detection. Use `eth` for Ethernet or loopback and `none` for interfaces without a link-layer header, such as PPP or TUN. If Mimic does not recognize the interface type, it exits before attaching any programs unless you specify `--link-type` or set `link_type` in the configuration file.
 
 `-x, --xdp-mode`
 : Force XDP attach mode, either 'skb' or 'native'. Defaults to 'native' if target interface supports it, or 'skb'.
