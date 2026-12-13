@@ -9,7 +9,7 @@
 int log_verbosity;
 enum link_type link_type;
 
-struct mimic_whitelist_map mimic_whitelist SEC(".maps");
+struct mimic_filters_map mimic_filters SEC(".maps");
 struct mimic_conns_map mimic_conns SEC(".maps");
 struct mimic_rb_map mimic_rb SEC(".maps");
 

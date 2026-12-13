@@ -15,6 +15,7 @@
 #include "common/try.h"
 #include "log.h"
 #include "main.h"
+#include "whitelist.h"
 
 static const struct argp_option options[] = {
   {"process", 'p', NULL, 0, N_("Show process information"), 0},
@@ -90,7 +91,10 @@ int show_overview(int ifindex, enum link_type link_type, int whitelist_fd,
   struct filter_info info;
   struct bpf_map_iter iter = {.map_fd = whitelist_fd, .map_name = "mimic_whitelist"};
 
+  bool has_filters = false;
   while (try(bpf_map_iter_next(&iter, &filter))) {
+    if (filter.origin == O_SETTINGS) continue;
+    has_filters = true;
     filter_fmt(&filter, buf);
     try(bpf_map_lookup_elem(whitelist_fd, &filter, &info),
         _("failed to get value from map '%s': %s"), "mimic_whitelist", strret);
@@ -123,11 +127,33 @@ int show_overview(int ifindex, enum link_type link_type, int whitelist_fd,
     if (strlen(info.host) != 0) fprintf(out, _(" %s(resolved from %s)"), RESET GRAY, info.host);
     fprintf(out, RESET "\n");
   }
-  if (!iter.has_key) {
+  if (!has_filters) {
     if (LOG_ALLOW_INFO) fprintf(out, "%s%s " RESET, log_prefixes[2][0], log_prefixes[2][1]);
     fprintf(out, _("  %sFilter:%s none\n"), BOLD, RESET);
   }
   return 0;
+}
+
+static int open_whitelist(struct lock_content* lock) {
+  if (!lock->filters_id) return bpf_map_get_fd_by_id(lock->whitelist_id);
+  int outer raii(closep) = try(bpf_map_get_fd_by_id(lock->filters_id));
+  __u32 index = 0, id;
+  // The old map may disappear between looking up its ID and acquiring an fd.
+  for (int attempt = 0; attempt < 3; attempt++) {
+    try(bpf_map_lookup_elem(outer, &index, &id));
+    int fd = bpf_map_get_fd_by_id(id);
+    if (fd == -ENOENT) continue;
+    try(fd);
+    struct filter_info defaults;
+    int retcode = bpf_map_lookup_elem(fd, &settings_key, &defaults);
+    if (retcode < 0) {
+      close(fd);
+      return retcode;
+    }
+    lock->settings = defaults.settings;
+    return fd;
+  }
+  return -EAGAIN;
 }
 
 int subcmd_show(struct show_args* args) {
@@ -161,9 +187,9 @@ int subcmd_show(struct show_args* args) {
     printf(_("%sMimic%s running on %s\n"), BOLD GREEN, RESET, args->ifname);
     printf(_("  %sPID:%s %d\n"), BOLD, RESET, lock_content.pid);
     int whitelist_fd raii(closep) =
-      try(bpf_map_get_fd_by_id(lock_content.whitelist_id), _("failed to get fd of map '%s': %s"),
-          "mimic_whitelist", strret);
-    show_overview(ifindex, lock_content.link_type, whitelist_fd, &lock_content.settings, -1);
+      try(open_whitelist(&lock_content), _("failed to get fd of map '%s': %s"), "mimic_whitelist",
+          strret);
+    try(show_overview(ifindex, lock_content.link_type, whitelist_fd, &lock_content.settings, -1));
     printf("\n");
   }
 

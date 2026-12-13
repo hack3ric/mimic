@@ -36,7 +36,7 @@ void ip_delta_list_destroy(struct ip_delta_list** list) {
   *list = NULL;
 }
 
-int ip_delta_list_apply(struct ip_delta_list* list, struct bpf_map* mimic_whitelist,
+int ip_delta_list_apply(struct ip_delta_list* list, int whitelist_fd,
                         struct filter_node** wildcards, size_t wildcards_count) {
   int retcode = 0;
   for (struct ip_delta_list* ip = list; ip; ip = ip->next) {
@@ -46,13 +46,12 @@ int ip_delta_list_apply(struct ip_delta_list* list, struct bpf_map* mimic_whitel
       const char* error_msg;
       if (ip->removed) {
         error_msg = N_("failed to remove filter `%s`: %s");
-        retcode = bpf_map__delete_elem(mimic_whitelist, &f, sizeof(struct filter), 0);
+        retcode = bpf_map_delete_elem(whitelist_fd, &f);
       } else {
         error_msg = N_("failed to add filter `%s`: %s");
         struct filter_info fi = wildcards[i]->info;
         fi.from_wildcard = true;
-        retcode = bpf_map__update_elem(mimic_whitelist, &f, sizeof(struct filter), &fi,
-                                       sizeof(struct filter_info), 0);
+        retcode = bpf_map_update_elem(whitelist_fd, &f, &fi, BPF_ANY);
       }
       if (retcode) {
         char fmt[FILTER_FMT_MAX_LEN];

@@ -350,7 +350,7 @@ int parse_lock_file(FILE* file, struct lock_content* c, bool strict) {
   ssize_t read;
 
   bool version_checked = false;
-  c->settings = DEFAULT_SETTINGS;
+  *c = (struct lock_content){.settings = DEFAULT_SETTINGS};
   errno = 0;
 
   while ((read = getline(&line, &len, file)) != -1) {
@@ -375,6 +375,8 @@ int parse_lock_file(FILE* file, struct lock_content* c, bool strict) {
       try(parse_int_any(v, &c->egress_id));
     else if (strcmp(k, "ingress_id") == 0)
       try(parse_int_any(v, &c->ingress_id));
+    else if (strcmp(k, "filters_id") == 0)
+      try(parse_int_any(v, &c->filters_id));
     else if (strcmp(k, "whitelist_id") == 0)
       try(parse_int_any(v, &c->whitelist_id));
     else if (strcmp(k, "conns_id") == 0)
@@ -398,15 +400,7 @@ int write_lock_file(int fd, const struct lock_content* c) {
   try(dprintf(fd, "link_type=%s\n", link_type_str(c->link_type)));
   try(dprintf(fd, "egress_id=%d\n", c->egress_id));
   try(dprintf(fd, "ingress_id=%d\n", c->ingress_id));
-  try(dprintf(fd, "whitelist_id=%d\n", c->whitelist_id));
+  try(dprintf(fd, "filters_id=%d\n", c->filters_id));
   try(dprintf(fd, "conns_id=%d\n", c->conns_id));
-  try(dprintf(fd, "handshake=%d:%d\n", c->settings.h.i, c->settings.h.r));
-  try(dprintf(fd, "keepalive=%d:%d:%d:%d\n", c->settings.k.t, c->settings.k.i, c->settings.k.r,
-              c->settings.k.s));
-  if (c->settings.padding == PADDING_RANDOM)
-    try(dprintf(fd, "padding=random\n"));
-  else
-    try(dprintf(fd, "padding=%d\n", c->settings.padding));
-  try(dprintf(fd, "max_window=%d\n", c->settings.max_window));
   return 0;
 }
