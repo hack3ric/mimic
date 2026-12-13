@@ -109,10 +109,18 @@ const struct argp run_argp = {
   .doc = N_("\vSee mimic(1) for detailed usage."),
 };
 
-static inline int tc_hook_cleanup(struct bpf_tc_hook* hook, struct bpf_tc_opts* opts) {
-  opts->flags = opts->prog_fd = opts->prog_id = 0;
-  int ret = bpf_tc_detach(hook, opts);
-  return ret ?: bpf_tc_hook_destroy(hook);
+static int tc_detach_owned(const struct bpf_tc_hook* hook, const struct bpf_tc_opts* attached) {
+  // The handle may have been reused. TC has no atomic compare-and-detach.
+  struct bpf_tc_opts current = {
+    .sz = sizeof(current), .handle = attached->handle, .priority = attached->priority};
+  int err = bpf_tc_query(hook, &current);
+  if (err == -ENOENT) return 0;
+  try(err);
+  if (current.prog_id != attached->prog_id) return 0;
+
+  // Destroying the shared egress hook would also flush unrelated filters.
+  current.prog_id = 0;
+  return bpf_tc_detach(hook, &current);
 }
 
 static inline int tc_hook_create_attach(struct bpf_tc_hook* hook, struct bpf_tc_opts* opts,
@@ -124,15 +132,7 @@ static inline int tc_hook_create_attach(struct bpf_tc_hook* hook, struct bpf_tc_
     ret(retcode, "failed to create TC egress hook: %s", strerror(-retcode));
   }
   opts->prog_fd = bpf_program__fd(prog);
-  struct bpf_tc_opts opts2 = *opts;
-  if ((retcode = bpf_tc_attach(hook, opts)) < 0) {
-    if (retcode == -EEXIST) {
-      tc_hook_cleanup(hook, opts);
-      *opts = opts2;
-      retcode = bpf_tc_attach(hook, opts);
-    }
-  }
-  try(retcode, _("failed to attach to TC egress hook: %s"), strret);
+  try(bpf_tc_attach(hook, opts), _("failed to attach to TC egress hook: %s"), strret);
   return 0;
 }
 
@@ -558,7 +558,7 @@ static inline int run_bpf(struct run_args* args, const struct run_args* base, in
   struct whitelist active raii(whitelist_destroy) = WHITELIST_INIT;
   int mimic_filters_fd = -1, mimic_conns_fd = -1, mimic_rb_fd = -1;
 
-  bool tc_hook_created = false;
+  bool tc_attached = false;
   struct bpf_tc_hook tc_hook_egress;
   struct bpf_tc_opts tc_opts_egress;
 
@@ -646,9 +646,9 @@ static inline int run_bpf(struct run_args* args, const struct run_args* base, in
 #endif
       cleanup(retcode);
     }
-    try2(
-      bpf_xdp_attach(ifindex, bpf_program__fd(skel->progs.ingress_handler), args->xdp_mode, NULL),
-      _("failed to attach XDP program: %s"), strret);
+    try2(bpf_xdp_attach(ifindex, bpf_program__fd(skel->progs.ingress_handler),
+                        args->xdp_mode | XDP_FLAGS_UPDATE_IF_NOEXIST, NULL),
+         _("failed to attach XDP program: %s"), strret);
     xdp_attached = true;
     live_bss = skel->bss;
   }
@@ -658,8 +658,8 @@ static inline int run_bpf(struct run_args* args, const struct run_args* base, in
     .sz = sizeof(tc_hook_egress), .ifindex = ifindex, .attach_point = BPF_TC_EGRESS};
   tc_opts_egress =
     (typeof(tc_opts_egress)){.sz = sizeof(tc_opts_egress), .handle = 1, .priority = 1};
-  tc_hook_created = true;
   try2(tc_hook_create_attach(&tc_hook_egress, &tc_opts_egress, skel->progs.egress_handler));
+  tc_attached = true;
 
   // ring buffer
   struct bpf_prog_info prog_info = {};
@@ -801,7 +801,10 @@ static inline int run_bpf(struct run_args* args, const struct run_args* base, in
 cleanup:
   reload_destroy(&job);
   terminate_all_conns(mimic_conns_fd, ifname);
-  if (tc_hook_created) tc_hook_cleanup(&tc_hook_egress, &tc_opts_egress);
+  if (tc_attached) {
+    int err = tc_detach_owned(&tc_hook_egress, &tc_opts_egress);
+    if (err < 0) log_warn(_("failed to detach TC egress program: %s"), strerror(-err));
+  }
 #ifdef MIMIC_USE_LIBXDP
   if (args->use_libxdp) {
     if (live_bss != MAP_FAILED) munmap(live_bss, sizeof(*live_bss));
@@ -810,7 +813,12 @@ cleanup:
   } else
 #endif
   {
-    if (xdp_attached) bpf_xdp_detach(ifindex, args->xdp_mode, NULL);
+    if (xdp_attached) {
+      LIBBPF_OPTS(bpf_xdp_attach_opts, opts,
+                  .old_prog_fd = bpf_program__fd(skel->progs.ingress_handler));
+      int err = bpf_xdp_detach(ifindex, args->xdp_mode | XDP_FLAGS_REPLACE, &opts);
+      if (err < 0) log_warn(_("failed to detach XDP program: %s"), strerror(-err));
+    }
   }
   if (rb) {
     ctx.stopping = true;

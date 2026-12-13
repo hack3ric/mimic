@@ -6,6 +6,9 @@ setup() {
   ip netns add "$ns"
   ip -n "$ns" link add mstart0 type dummy
   ip -n "$ns" link set mstart0 up
+  mimic=(ip netns exec "$ns" "$BATS_TEST_DIRNAME/../out/mimic" run mstart0 -xskb)
+  tc=(ip netns exec "$ns" tc)
+  pass="$BATS_TEST_DIRNAME/../out/test-pass.bpf.o"
   memcheck=()
   if command -v valgrind >/dev/null; then
     memcheck=(valgrind --leak-check=full --errors-for-leak-kinds=all --error-exitcode=99
@@ -14,13 +17,79 @@ setup() {
 }
 
 teardown() {
+  if [ -n "${pid:-}" ]; then
+    kill -TERM "$pid" || true
+    wait "$pid" || true
+  fi
   if [ -n "${ns:-}" ]; then ip netns del "$ns"; fi
 }
 
+xdp_id() {
+  ip -n "$ns" -details -json link show dev mstart0 | jq -er '.[0].xdp.prog.id'
+}
+
+egress_filters() {
+  "${tc[@]}" filter show dev mstart0 egress
+}
+
+add_egress_filter() {
+  "${tc[@]}" qdisc add dev mstart0 clsact
+  "${tc[@]}" filter add dev mstart0 egress pref "$1" handle 1 bpf da obj "$pass" sec tc
+  before=$(egress_filters)
+  [ -n "$before" ]
+}
+
 @test "epoll setup failure releases BPF attachments and allocations" {
+  add_egress_filter 20
   run ip netns exec "$ns" "${memcheck[@]}" "$BATS_TEST_DIRNAME/../out/test-epoll-failure" \
     run mstart0 -Leth -xskb
   [ "$status" -eq 24 ] # EMFILE, rather than Valgrind's error exit code
   [[ "$output" == *"failed to create epoll"* ]]
   ip -n "$ns" -details -json link show dev mstart0 | jq -e '.[0].xdp == null'
+  [ "$(egress_filters)" = "$before" ]
+}
+
+@test "check preserves an unrelated egress filter and removes only its own programs" {
+  add_egress_filter 20
+  "${mimic[@]}" $MIMIC_TEST_EXTRA_ARGS --check
+  [ "$(egress_filters)" = "$before" ]
+  ip -n "$ns" -details -json link show dev mstart0 | jq -e '.[0].xdp == null'
+}
+
+@test "check refuses an occupied TC handle and rolls back XDP" {
+  add_egress_filter 1
+  run "${mimic[@]}" $MIMIC_TEST_EXTRA_ARGS --check
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"failed to attach to TC egress hook"* ]]
+  [ "$(egress_filters)" = "$before" ]
+  ip -n "$ns" -details -json link show dev mstart0 | jq -e '.[0].xdp == null'
+}
+
+@test "check refuses to replace an existing XDP program" {
+  ip -n "$ns" link set mstart0 xdpgeneric obj "$pass" sec xdp
+  before=$(xdp_id)
+  run "${mimic[@]}" --check
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"failed to attach XDP program"* ]]
+  [ "$(xdp_id)" = "$before" ]
+}
+
+@test "shutdown preserves replacement TC and XDP programs" {
+  log="$BATS_TEST_TMPDIR/mimic.log"
+  "${mimic[@]}" >"$log" 2>&1 &
+  pid=$!
+  for _ in {1..100}; do
+    grep -q "successfully deployed" "$log" && break
+    sleep 0.05
+  done
+  grep -q "successfully deployed" "$log"
+  "${tc[@]}" filter replace dev mstart0 egress pref 1 handle 1 bpf da obj "$pass" sec tc
+  ip -n "$ns" -force link set mstart0 xdpgeneric obj "$pass" sec xdp
+  filters=$(egress_filters)
+  xdp=$(xdp_id)
+  kill -TERM "$pid"
+  wait "$pid"
+  unset pid
+  [ "$(egress_filters)" = "$filters" ]
+  [ "$(xdp_id)" = "$xdp" ]
 }

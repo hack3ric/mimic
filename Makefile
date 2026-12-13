@@ -163,7 +163,7 @@ generate-akms:
 	$(MAKE) -C kmod AKMBUILD
 
 .PHONY: test
-test: build-cli out/test-config out/test-memory out/test-pktbuf-bpf out/test-epoll-failure
+test: build-cli out/test-config out/test-memory out/test-pktbuf-bpf out/test-epoll-failure out/test-pass.bpf.o
 	MIMIC_TEST_RUNTIME_DIR="$(RUNTIME_DIR)" MIMIC_TEST_BTF="$(if $(NO_CORE),/dev/null)" bats tests
 
 out/test-config: tests/config.c $(mimic_obj) $(mimic_headers)
@@ -185,6 +185,10 @@ out/test-pktbuf-bpf: tests/pktbuf-bpf.c $(mimic_headers) $(check_options)
 out/test-epoll-failure: tests/epoll-failure.c $(mimic_obj)
 	$(mkdir_p)
 	$(CC) $(CFLAGS) $< $(mimic_obj) -o $@ $(LDFLAGS) -Wl,--wrap=epoll_create1
+
+out/test-pass.bpf.o: tests/pass.bpf.c $(mimic_bpf_headers) $(use_system_vmlinux_req) $(check_options)
+	$(mkdir_p)
+	$(BPF_CC) $(BPF_CFLAGS) -DMIMIC_BPF -c -o $@ $<
 
 .PHONY: bench
 bench: build-cli

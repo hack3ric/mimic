@@ -54,7 +54,11 @@
 : Load configuration from file. Send SIGHUP to reload this file.
 
 `--check`
-: Check if Mimic could be deployed, and exit
+: Temporarily attach Mimic's programs to check deployment, then detach them and exit.
+
+Both `run` and `run --check` require TC egress priority 1, handle 1 to be free.
+The default XDP loader refuses to replace an existing program. Use `--use-libxdp`
+to chain compatible XDP programs.
 
 ### mimic show
 
