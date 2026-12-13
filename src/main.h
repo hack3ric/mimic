@@ -29,6 +29,7 @@ struct args {
       } filters;
       unsigned int wildcard_count;  // TODO: maybe separate v4 and v6
       struct filter_settings gsettings;
+      int verbosity;
       int xdp_mode;
       enum link_type link_type;
 #ifdef MIMIC_USE_LIBXDP
@@ -71,7 +72,8 @@ int parse_keepalive(char* str, struct filter_keepalive* k);
 int parse_padding(const char* str, __s16* padding);
 int parse_filter(char* filter_str, struct filter_list* list, unsigned int* wildcard_count);
 int parse_xdp_mode(const char* mode);
-int parse_config_file(FILE* file, struct run_args* args);
+void run_args_destroy(struct run_args* args);
+int load_config(const struct run_args* base, struct run_args* config, bool startup);
 int parse_lock_file(FILE* file, struct lock_content* c, bool strict);
 int write_lock_file(int fd, const struct lock_content* c);
 

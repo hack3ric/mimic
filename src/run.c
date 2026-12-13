@@ -72,10 +72,10 @@ static inline error_t args_parse_opt(int key, char* arg, struct argp_state* stat
   struct run_args* args = (struct run_args*)state->input;
   switch (key) {
     case 'v':
-      if (log_verbosity < 4) log_verbosity++;
+      if (args->verbosity < LOG_TRACE) args->verbosity++;
       break;
     case 'q':
-      if (log_verbosity > 0) log_verbosity--;
+      if (args->verbosity > LOG_ERROR) args->verbosity--;
       break;
     case 'f': try(parse_filter(arg, &args->filters, &args->wildcard_count)); break;
     case 'L': try(parse_link_type(arg, &args->link_type)); break;
@@ -602,7 +602,6 @@ static inline int run_bpf(struct run_args* args, int lock_fd, const char* ifname
 
   unsigned int wildcards_len = 0;
   for (struct filter_node* i = args->filters.head; i; i = i->next) {
-    filter_settings_apply(&i->info.settings, &args->gsettings);
     if (ip_is_wildcard(&i->filter.ip) && i->filter.origin == O_LOCAL) {
       assert(wildcards_len < args->wildcard_count);
       wildcards[wildcards_len++] = i;
@@ -788,16 +787,10 @@ int subcmd_run(struct run_args* args) {
     }
   }
 
-  if (args->file) {
-    FILE* conf raii(fclosep) = fopen(args->file, "r");
-    if (conf) {
-      try(parse_config_file(conf, args), _("failed to read configuration file"));
-    } else if (errno == ENOENT) {
-      log_warn(_("configuration file %s does not exist"), args->file);
-    } else {
-      ret(-errno, _("failed to open configuration file at %s: %s"), args->file, strerror(errno));
-    }
-  }
+  struct run_args config raii(run_args_destroy) = {};
+  try(load_config(args, &config, true));
+  args = &config;
+  log_verbosity = args->verbosity;
 
   if (access(MIMIC_RUNTIME_DIR, R_OK | W_OK) < 0) {
     if (errno == ENOENT) {
