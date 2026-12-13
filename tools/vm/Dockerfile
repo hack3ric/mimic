@@ -14,7 +14,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     done && \
     apt-get update && apt-get install -y --no-install-recommends \
       autoconf bc bison build-essential cpio flex gawk git jq kmod \
-      libbpf-dev libelf-dev libffi-dev libiberty-dev libncurses-dev \
+      libbpf-dev libelf-dev libiberty-dev libncurses-dev \
       libpci-dev libssl-dev libudev-dev libxdp-dev lz4 pahole pkg-config \
       python3 rsync xz-utils zstd \
       clang-16 clang-17 clang-18 clang-19 clang-20 clang-21 \

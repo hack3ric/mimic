@@ -44,7 +44,7 @@ jobs:
           sudo apt update
           sudo apt install python3 clang-15 llvm pahole \
             linux-tools-common linux-tools-$(uname -r) linux-cloud-tools-$(uname -r) \
-            libbpf-dev libffi-dev libelf-dev libxdp-dev \
+            libbpf-dev libelf-dev libxdp-dev \
             bats bc conntrack ethtool iperf3 jq socat tshark wireguard-tools
       - name: Install bpftool
         env:

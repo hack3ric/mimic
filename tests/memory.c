@@ -43,43 +43,6 @@ void __wrap_free(void* ptr) {
   __real_free(ptr);
 }
 
-void* __real_ffi_closure_alloc(size_t size, void** code);
-void __real_ffi_closure_free(void* closure);
-ffi_status __real_ffi_prep_cif(ffi_cif* cif, ffi_abi abi, unsigned int nargs, ffi_type* rtype,
-                               ffi_type** atypes);
-ffi_status __real_ffi_prep_closure_loc(ffi_closure* closure, ffi_cif* cif,
-                                       void (*fun)(ffi_cif*, void*, void**, void*), void* data,
-                                       void* code);
-
-static int closure_failure;
-static unsigned int closures;
-
-void* __wrap_ffi_closure_alloc(size_t size, void** code) {
-  if (closure_failure == 1) return NULL;
-  void* closure = __real_ffi_closure_alloc(size, code);
-  if (closure) closures++;
-  return closure;
-}
-
-void __wrap_ffi_closure_free(void* closure) {
-  assert(closure && closures > 0);
-  closures--;
-  __real_ffi_closure_free(closure);
-}
-
-ffi_status __wrap_ffi_prep_cif(ffi_cif* cif, ffi_abi abi, unsigned int nargs, ffi_type* rtype,
-                               ffi_type** atypes) {
-  if (closure_failure == 2) return FFI_BAD_ABI;
-  return __real_ffi_prep_cif(cif, abi, nargs, rtype, atypes);
-}
-
-ffi_status __wrap_ffi_prep_closure_loc(ffi_closure* closure, ffi_cif* cif,
-                                       void (*fun)(ffi_cif*, void*, void**, void*), void* data,
-                                       void* code) {
-  if (closure_failure == 3) return FFI_BAD_ABI;
-  return __real_ffi_prep_closure_loc(closure, cif, fun, data, code);
-}
-
 static struct connection map_conns[2];
 static bool present[2];
 static int update_error;
@@ -212,21 +175,36 @@ static void test_routine_allocations(void) {
   }
 }
 
-static void test_closure_allocations(void) {
+static void test_ring_buffer_events(void) {
   struct handle_rb_event_ctx ctx = {};
-  ffi_cif cif;
-  ffi_closure* closure = NULL;
-  for (closure_failure = 1; closure_failure <= 3; closure_failure++) {
-    assert(handle_rb_event(&ctx, &cif, &closure) == NULL);
-    assert(closure == NULL && closures == 0);
-    assert(errno == (closure_failure == 1 ? ENOMEM : EINVAL));
-  }
-  closure_failure = 0;
-  ring_buffer_sample_fn handler = handle_rb_event(&ctx, &cif, &closure);
-  assert(handler && closure && closures == 1);
+  struct {
+    struct rb_item item;
+    char payload[sizeof(packet)];
+  } event = {
+    .item.type = RB_ITEM_STORE_PACKET,
+    .item.store_packet = {.conn_key.local_port = 1, .len = sizeof(packet)},
+  };
+  present[0] = true;
+  map_conns[0] = (struct connection){.state = CONN_SYN_SENT};
+  assert(handle_rb_event(&ctx, &event, sizeof(event)) == 0);
+  struct packet_buf* buf = (void*)(uintptr_t)map_conns[0].pktbuf;
+  assert(buf && buf->queue.len == 1);
 
-  ffi_closure_free(closure);
-  assert(allocations == 0 && closures == 0);
+  // Shutdown ignores new packets and releases buffers handed off by the map.
+  ctx.stopping = true;
+  assert(handle_rb_event(&ctx, &event, sizeof(event)) == 0);
+  assert(buf->queue.len == 1);
+  struct rb_item pending = {.type = RB_ITEM_CONSUME_PKTBUF, .pktbuf = map_conns[0].pktbuf};
+  map_conns[0].pktbuf = 0;
+  present[0] = false;
+  assert(handle_rb_event(&ctx, &pending, sizeof(pending)) == 0);
+  assert(allocations == 0);
+
+  buf = packet_buf_new(&event.item.store_packet.conn_key);
+  assert(buf);
+  pending = (struct rb_item){.type = RB_ITEM_FREE_PKTBUF, .pktbuf = (__u64)(uintptr_t)buf};
+  assert(handle_rb_event(&ctx, &pending, sizeof(pending)) == 0);
+  assert(allocations == 0);
 }
 
 int main(void) {
@@ -234,7 +212,7 @@ int main(void) {
   test_packet_allocations();
   test_store_packet();
   test_routine_allocations();
-  test_closure_allocations();
+  test_ring_buffer_events();
   puts("memory allocation tests passed");
   return 0;
 }

@@ -5,7 +5,6 @@
 #include <bpf/libbpf.h>
 #include <errno.h>
 #include <fcntl.h>
-#include <ffi.h>
 #include <linux/bpf.h>
 #include <linux/if_link.h>
 #include <linux/tcp.h>
@@ -270,10 +269,21 @@ cleanup:
   return retcode;
 }
 
-static int _handle_rb_event(struct bpf_map* conns, const char* ifname, void* ctx, void* data,
-                            size_t data_sz) {
-  UNUSED(ctx);
+struct handle_rb_event_ctx {
+  struct bpf_map* conns;
+  const char* ifname;
+  bool stopping;
+};
+
+static int handle_rb_event(void* data_ctx, void* data, size_t data_sz) {
+  struct handle_rb_event_ctx* ctx = data_ctx;
   struct rb_item* item = data;
+  if (ctx->stopping) {
+    if (item->type == RB_ITEM_CONSUME_PKTBUF || item->type == RB_ITEM_FREE_PKTBUF)
+      packet_buf_free((struct packet_buf*)(uintptr_t)item->pktbuf);
+    return 0;
+  }
+
   struct conn_tuple* conn = &item->store_packet.conn_key;
   const char* name;
   int ret = 0;
@@ -285,14 +295,14 @@ static int _handle_rb_event(struct bpf_map* conns, const char* ifname, void* ctx
       break;
     case RB_ITEM_SEND_OPTIONS:
       name = N_("sending control packets");
-      ret = handle_send_ctrl_packet(&item->send_options, ifname);
+      ret = handle_send_ctrl_packet(&item->send_options, ctx->ifname);
       break;
     case RB_ITEM_STORE_PACKET:
       name = N_("storing packet");
       log_conn(LOG_DEBUG, conn, _("userspace received packet, udp.len=%u, csum_partial=%d"),
                item->store_packet.len, item->store_packet.l4_csum_partial);
       if (item->store_packet.len > data_sz - sizeof(*item)) break;
-      ret = store_packet(conns, conn, (char*)(item + 1), item->store_packet.len,
+      ret = store_packet(ctx->conns, conn, (char*)(item + 1), item->store_packet.len,
                          item->store_packet.l4_csum_partial);
       break;
     case RB_ITEM_CONSUME_PKTBUF:
@@ -315,54 +325,6 @@ static int _handle_rb_event(struct bpf_map* conns, const char* ifname, void* ctx
   }
   if (ret < 0) log_error(_("error %s: %s"), gettext(name), strerror(-ret));
   return 0;
-}
-
-static ffi_type* _handle_rb_event_args[] = {
-  &ffi_type_pointer,
-  &ffi_type_pointer,
-  sizeof(void*) == 8 ? &ffi_type_uint64 : &ffi_type_uint32,
-};
-
-struct handle_rb_event_ctx {
-  struct bpf_map* conns;
-  const char* ifname;
-  bool stopping;
-};
-
-static int free_rb_packet_buffer(void* data) {
-  struct rb_item* item = data;
-  if (item->type == RB_ITEM_CONSUME_PKTBUF || item->type == RB_ITEM_FREE_PKTBUF)
-    packet_buf_free((struct packet_buf*)(uintptr_t)item->pktbuf);
-  return 0;
-}
-
-static void _handle_rb_event_binding(ffi_cif* cif, void* ret, void** args, void* _ctx) {
-  UNUSED(cif);
-  struct handle_rb_event_ctx* ctx = (typeof(ctx))_ctx;
-  if (ctx->stopping) {
-    *(int*)ret = free_rb_packet_buffer(*(void**)args[1]);
-    return;
-  }
-  *(int*)ret = _handle_rb_event(ctx->conns, ctx->ifname, *(void**)args[0], *(void**)args[1],
-                                *(size_t*)args[2]);
-}
-
-static ring_buffer_sample_fn handle_rb_event(struct handle_rb_event_ctx* ctx, ffi_cif* cif,
-                                             ffi_closure** closure) {
-  ring_buffer_sample_fn fn;
-  *closure = ffi_closure_alloc(sizeof(ffi_closure), (void**)&fn);
-  if (!*closure) {
-    errno = ENOMEM;
-    return NULL;
-  }
-  if (ffi_prep_cif(cif, FFI_DEFAULT_ABI, 3, &ffi_type_sint, _handle_rb_event_args) != FFI_OK ||
-      ffi_prep_closure_loc(*closure, cif, _handle_rb_event_binding, ctx, fn) != FFI_OK) {
-    ffi_closure_free(*closure);
-    *closure = NULL;
-    errno = EINVAL;
-    return NULL;
-  }
-  return fn;
 }
 
 // Retry, keepalive, cleanup
@@ -553,8 +515,6 @@ static inline int run_bpf(struct run_args* args, int lock_fd, const char* ifname
 
   struct ring_buffer* rb = NULL;
   struct handle_rb_event_ctx ctx = {.ifname = ifname};
-  ffi_closure* closure = NULL;
-  ffi_cif cif;
 
   skel = try2_p(mimic_bpf__open(), _("failed to open BPF program: %s"), strret);
 
@@ -621,10 +581,7 @@ static inline int run_bpf(struct run_args* args, int lock_fd, const char* ifname
   __u32 prog_len = sizeof(prog_info), map_len = sizeof(map_info);
   _get_map_id(mimic_rb);
   ctx.conns = skel->maps.mimic_conns;
-  ring_buffer_sample_fn rb_handler =
-    try2_p(handle_rb_event(&ctx, &cif, &closure), _("failed to create ring buffer handler: %s"),
-           strret);
-  rb = try2_p(ring_buffer__new(mimic_rb_fd, rb_handler, NULL, NULL),
+  rb = try2_p(ring_buffer__new(mimic_rb_fd, handle_rb_event, &ctx, NULL),
               _("failed to attach BPF ring buffer '%s': %s"), "mimic_rb", strret);
 
   // Save state to lock file
@@ -770,7 +727,6 @@ cleanup:
     ring_buffer__free(rb);
   }
   free_conn_packet_buffers(mimic_conns_fd);
-  if (closure) ffi_closure_free(closure);
   if (skel) mimic_bpf__destroy(skel);
   return retcode;
 }

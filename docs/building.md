@@ -8,7 +8,6 @@
 - **GCC** (if kernel is built using it)
 - **pahole, bpftool**: for generating BPF stuff
 - **libbpf 1.x**: `apt install libbpf-dev` on Debian or similar
-- **libffi**: `apt install libffi-dev` on Debian or similar
 - **argp-standalone** (if not glibc)
 - (optional) **libxdp**
 

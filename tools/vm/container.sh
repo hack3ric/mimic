@@ -59,7 +59,7 @@ cli)
     "clang-$compiler" --version
     gcc --version
     bpftool version
-    pkg-config --modversion libbpf libffi libxdp
+    pkg-config --modversion libbpf libxdp
   } > "/output/vm-binaries/$name.build.txt"
   ;;
 kernel)

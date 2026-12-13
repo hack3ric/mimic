@@ -12,7 +12,6 @@ Build-Depends:
  bpftool,
  ronn,
  libbpf-dev,
- libffi-dev,
  libxdp-dev,
  linux-source,
 Standards-Version: 4.7.2

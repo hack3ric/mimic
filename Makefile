@@ -7,7 +7,7 @@ mimic_bpf_headers := bpf/vmlinux.h $(wildcard bpf/*.h) $(mimic_common_headers)
 mimic_src := $(wildcard src/*.c)
 mimic_obj := $(mimic_src:.c=.o)
 mimic_headers := src/bpf_skel.h $(wildcard src/*.h) $(mimic_common_headers)
-mimic_link_libs := -lbpf -lffi
+mimic_link_libs := -lbpf
 
 mimic_tools := $(patsubst tools/%.c,%,$(wildcard tools/*.c))
 
@@ -171,8 +171,7 @@ out/test-memory: tests/memory.c $(mimic_obj) $(mimic_headers)
 	$(CC) $(CFLAGS) $< $(filter-out src/main.o src/run.o,$(mimic_obj)) -o $@ $(LDFLAGS) \
 		-Wl,--wrap=malloc,--wrap=calloc,--wrap=free \
 		-Wl,--wrap=bpf_map__lookup_elem,--wrap=bpf_map__update_elem \
-		-Wl,--wrap=bpf_map_get_next_key,--wrap=bpf_map_lookup_elem_flags,--wrap=bpf_map_delete_elem \
-		-Wl,--wrap=ffi_closure_alloc,--wrap=ffi_closure_free,--wrap=ffi_prep_cif,--wrap=ffi_prep_closure_loc
+		-Wl,--wrap=bpf_map_get_next_key,--wrap=bpf_map_lookup_elem_flags,--wrap=bpf_map_delete_elem
 
 out/test-pktbuf-bpf: tests/pktbuf-bpf.c $(mimic_headers) $(check_options)
 	$(mkdir_p)
