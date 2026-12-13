@@ -36,33 +36,6 @@ void ip_delta_list_destroy(struct ip_delta_list** list) {
   *list = NULL;
 }
 
-int ip_delta_list_apply(struct ip_delta_list* list, int whitelist_fd,
-                        struct filter_node** wildcards, size_t wildcards_count) {
-  int retcode = 0;
-  for (struct ip_delta_list* ip = list; ip; ip = ip->next) {
-    for (size_t i = 0; i < wildcards_count; i++) {
-      if (ip_proto(&wildcards[i]->filter.ip) != ip_proto(&ip->ip)) continue;
-      struct filter f = {.origin = O_LOCAL, .ip = ip->ip, .port = wildcards[i]->filter.port};
-      const char* error_msg;
-      if (ip->removed) {
-        error_msg = N_("failed to remove filter `%s`: %s");
-        retcode = bpf_map_delete_elem(whitelist_fd, &f);
-      } else {
-        error_msg = N_("failed to add filter `%s`: %s");
-        struct filter_info fi = wildcards[i]->info;
-        fi.from_wildcard = true;
-        retcode = bpf_map_update_elem(whitelist_fd, &f, &fi, BPF_ANY);
-      }
-      if (retcode) {
-        char fmt[FILTER_FMT_MAX_LEN];
-        filter_fmt(&f, fmt);
-        log_error(gettext(error_msg), fmt, strerror(-retcode));
-      }
-    }
-  }
-  return retcode;
-}
-
 // Returns value refer to linux/if_arp.h
 int get_l2_kind(const char* ifname) {
   char path[128];
@@ -121,6 +94,7 @@ int rtnl_get_addrs(unsigned int ifindex, struct ip_delta_list** ips) {
   while ((len = try2_e(recv(sock, buf, sizeof(buf), 0),
                        _("failed to recv from rtnetlink socket: %s"), strret)) > 0) {
     for (struct nlmsghdr* nlh = (typeof(nlh))buf; NLMSG_OK(nlh, len); nlh = NLMSG_NEXT(nlh, len)) {
+      if (nlh->nlmsg_flags & NLM_F_DUMP_INTR) cleanup(-EINTR, _("address dump interrupted"));
       if (nlh->nlmsg_type == NLMSG_DONE) goto done;
       if (nlh->nlmsg_type == NLMSG_ERROR) {
         struct nlmsgerr* e = NLMSG_DATA(nlh);
@@ -128,6 +102,7 @@ int rtnl_get_addrs(unsigned int ifindex, struct ip_delta_list** ips) {
       }
 
       struct ifaddrmsg* ifa = NLMSG_DATA(nlh);
+      if (ifa->ifa_index != ifindex) continue;
       int rtl = IFA_PAYLOAD(nlh);
       for (struct rtattr* rta = IFA_RTA(ifa); RTA_OK(rta, rtl); rta = RTA_NEXT(rta, rtl)) {
         if (rta->rta_type == IFA_ADDRESS || rta->rta_type == IFA_LOCAL) {
@@ -146,6 +121,7 @@ int rtnl_get_addrs(unsigned int ifindex, struct ip_delta_list** ips) {
       }
     }
   }
+  cleanup(-EIO, _("incomplete address dump"));
 done:
   return 0;
 cleanup:

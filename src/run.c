@@ -1,6 +1,5 @@
 #include <argp.h>
 #include <arpa/inet.h>
-#include <assert.h>
 #include <bpf/bpf.h>
 #include <bpf/libbpf.h>
 #include <errno.h>
@@ -490,14 +489,12 @@ static int free_conn_packet_buffers(int conns_fd) {
 static inline int run_bpf(struct run_args* args, int lock_fd, const char* ifname, int ifindex) {
   int retcode;
   struct mimic_bpf* skel = NULL;
-  raii(closep) int epfd = -1, sfd = -1, timer = -1, rtnl = -1;
+  raii(closep) int epfd = -1, sfd = -1, timer = -1;
 
   // These fds are actually reference of skel, so no need to use _cleanup_fd
   int egress_handler_fd = -1, ingress_handler_fd = -1;
-  int whitelist_fd raii(closep) = -1;
+  struct whitelist active raii(whitelist_destroy) = WHITELIST_INIT;
   int mimic_filters_fd = -1, mimic_conns_fd = -1, mimic_rb_fd = -1;
-
-  void* wildcards_buf raii(freep) = NULL;
 
   bool tc_hook_created = false;
   struct bpf_tc_hook tc_hook_egress;
@@ -595,45 +592,6 @@ static inline int run_bpf(struct run_args* args, int lock_fd, const char* ifname
     .filters_id = _get_map_id(mimic_filters),
     .conns_id = _get_map_id(mimic_conns),
   };
-  whitelist_fd = try2(whitelist_create(), _("failed to create whitelist: %s"), strret);
-  struct filter_info defaults = {.settings = args->gsettings};
-  try2(bpf_map_update_elem(whitelist_fd, &settings_key, &defaults, BPF_NOEXIST));
-
-  if (args->wildcard_count > 0)
-    wildcards_buf = try2_p(calloc(args->wildcard_count, sizeof(struct filter_node*)));
-  struct filter_node** wildcards = wildcards_buf;
-
-  unsigned int wildcards_len = 0;
-  for (struct filter_node* i = args->filters.head; i; i = i->next) {
-    if (ip_is_wildcard(&i->filter.ip) && i->filter.origin == O_LOCAL) {
-      assert(wildcards_len < args->wildcard_count);
-      wildcards[wildcards_len++] = i;
-    }
-    retcode = bpf_map_update_elem(whitelist_fd, &i->filter, &i->info, BPF_NOEXIST);
-    if (retcode) {
-      char fmt[FILTER_FMT_MAX_LEN];
-      filter_fmt(&i->filter, fmt);
-      cleanup(retcode, _("failed to add filter `%s`: %s"), fmt, strerror(-retcode));
-    }
-  }
-
-  try2(whitelist_activate(mimic_filters_fd, whitelist_fd), _("failed to activate whitelist: %s"),
-       strret);
-  try2(write_lock_file(lock_fd, &lock_content));
-  retcode = notify_ready();
-  if (retcode < 0)
-    log_warn(_("failed to notify supervisor: %s"), strerror(-retcode));
-  else if (retcode)
-    log_trace(_("notified supervisor we are ready"));
-
-  log_info(_("Mimic successfully deployed on %s"), args->ifname);
-  show_overview(ifindex, args->link_type, whitelist_fd, &args->gsettings, log_verbosity);
-  if (!args->filters.head) log_warn(_("no filter specified"));
-  if (args->check) {
-    log_warn(_("check only, exiting"));
-    cleanup(0);
-  }
-
   struct epoll_event ev;
   struct epoll_event events[EPOLL_MAX_EVENTS];
   epfd = try2_e(epoll_create1(0), _("failed to create epoll: %s"), strret);
@@ -662,14 +620,22 @@ static inline int run_bpf(struct run_args* args, int lock_fd, const char* ifname
   ev = (typeof(ev)){.events = EPOLLIN | EPOLLET, .data.fd = timer};
   try2_e(epoll_ctl(epfd, EPOLL_CTL_ADD, timer, &ev), _("epoll_ctl error: %s"), strret);
 
-  if (args->wildcard_count > 0) {
-    rtnl = try2(rtnl_create_socket());
-    ev = (typeof(ev)){.events = EPOLLIN, .data.fd = rtnl};
-    try2_e(epoll_ctl(epfd, EPOLL_CTL_ADD, rtnl, &ev), _("epoll_ctl error: %s"), strret);
+  active.fd = try2(whitelist_create(), _("failed to create whitelist: %s"), strret);
+  try2(whitelist_populate(active.fd, args));
+  try2(whitelist_install(&active, mimic_filters_fd, epfd, ifindex, args->wildcard_count > 0));
+  try2(write_lock_file(lock_fd, &lock_content));
+  retcode = notify_ready();
+  if (retcode < 0)
+    log_warn(_("failed to notify supervisor: %s"), strerror(-retcode));
+  else if (retcode)
+    log_trace(_("notified supervisor we are ready"));
 
-    struct ip_delta_list* ips raii(ip_delta_list_destroy) = NULL;
-    try2(rtnl_get_addrs(ifindex, &ips));
-    try2(ip_delta_list_apply(ips, whitelist_fd, wildcards, args->wildcard_count));
+  log_info(_("Mimic successfully deployed on %s"), args->ifname);
+  show_overview(ifindex, args->link_type, active.fd, &args->gsettings, log_verbosity);
+  if (!args->filters.head) log_warn(_("no filter specified"));
+  if (args->check) {
+    log_warn(_("check only, exiting"));
+    cleanup(0);
   }
 
   while (true) {
@@ -697,12 +663,9 @@ static inline int run_bpf(struct run_args* args, int lock_fd, const char* ifname
         read(timer, &expirations, sizeof(expirations));
         retcode = do_routine(mimic_conns_fd, ifname);
 
-      } else if (args->wildcard_count > 0 && events[i].data.fd == rtnl) {
-        struct ip_delta_list* ips raii(ip_delta_list_destroy) = NULL;
-        retcode = rtnl_recv_addr_change(rtnl, ifindex, &ips);
-        if (retcode == 0) {
-          retcode = ip_delta_list_apply(ips, whitelist_fd, wildcards, args->wildcard_count);
-        }
+      } else if (events[i].data.fd == active.rtnl) {
+        retcode = whitelist_update_addrs(&active, ifindex);
+        if (retcode < 0) log_error(_("failed to update wildcard filters: %s"), strerror(-retcode));
 
       } else {
         cleanup(-1, _("unknown fd: %d"), events[i].data.fd);

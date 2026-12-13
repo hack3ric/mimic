@@ -3,7 +3,7 @@
 
 #include <bpf/bpf.h>
 
-#include "common/defs.h"
+#include "main.h"
 
 // Only the inner hash is replaced. Readers holding an fd can finish reading
 // the previous set, including the defaults used to interpret its filters.
@@ -19,5 +19,18 @@ static inline int whitelist_activate(int outer_fd, int fd) {
 }
 
 static const struct filter settings_key = {.origin = O_SETTINGS};
+
+struct whitelist {
+  int fd, rtnl;
+  struct filter_list wildcards;
+};
+
+#define WHITELIST_INIT ((struct whitelist){.fd = -1, .rtnl = -1})
+
+void whitelist_destroy(struct whitelist* list);
+int whitelist_populate(int fd, const struct run_args* config);
+int whitelist_install(struct whitelist* list, int outer_fd, int epfd, int ifindex,
+                      bool has_wildcards);
+int whitelist_update_addrs(struct whitelist* list, int ifindex);
 
 #endif
