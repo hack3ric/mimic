@@ -41,12 +41,10 @@ teardown() {
 }
 
 wait_for_log() {
-  for _ in {1..100}; do
-    if grep -q "$2" "$1"; then return 0; fi
-    sleep 0.05
-  done
-  cat "$1" >&2
-  return 1
+  wait_for 5 grep -q "$2" "$1" || {
+    cat "$1" >&2
+    return 1
+  }
 }
 
 hold_final_ack() {

@@ -1,5 +1,7 @@
 #!/usr/bin/env bats
 
+load util
+
 setup() {
   [ "$UID" -eq 0 ] || skip
   ns="Mfilters-$BATS_TEST_NUMBER-$$"
@@ -11,11 +13,18 @@ setup() {
 }
 
 teardown() {
-  if [ -n "${pid:-}" ]; then
-    kill -TERM "$pid" || true
-    wait "$pid" || true
+  teardown_namespace
+}
+
+check_filters() {
+  local filters
+  filters=$("${mimic[@]}" show mf0 -p) || return 1
+  [[ "$filters" == *"local=192.0.2.1:1234"*"padding=5"* ]] || return 1
+  if [ "$1" = added ]; then
+    [[ "$filters" == *"local=192.0.2.2:1234"* ]]
+  else
+    [[ "$filters" != *"local=192.0.2.2:1234"* ]]
   fi
-  if [ -n "${ns:-}" ]; then ip netns del "$ns"; fi
 }
 
 @test "duplicate filters fail before the whitelist is published" {
@@ -27,25 +36,9 @@ teardown() {
 @test "wildcards track interface addresses and preserve explicit filters" {
   "${mimic[@]}" run mf0 -xskb -flocal=0.0.0.0:1234 -flocal=192.0.2.1:1234,padding=5 &
   pid=$!
-  for i in {1..200}; do
-    run "${mimic[@]}" show mf0 -p
-    [[ "$output" == *"local=192.0.2.1:1234"*"padding=5"* ]] && break
-    sleep 0.1
-  done
-  [[ "$output" == *"local=192.0.2.1:1234"*"padding=5"* ]]
+  wait_for 20 check_filters absent
   ip -n "$ns" addr add 192.0.2.2/24 dev mf0
-  for i in {1..50}; do
-    run "${mimic[@]}" show mf0 -p
-    [[ "$output" == *"local=192.0.2.2:1234"* ]] && break
-    sleep 0.1
-  done
-  [[ "$output" == *"local=192.0.2.2:1234"* ]]
+  wait_for 5 check_filters added
   ip -n "$ns" addr flush dev mf0
-  for i in {1..50}; do
-    run "${mimic[@]}" show mf0 -p
-    [[ "$output" != *"local=192.0.2.2:1234"* ]] && break
-    sleep 0.1
-  done
-  [[ "$output" != *"local=192.0.2.2:1234"* ]]
-  [[ "$output" == *"local=192.0.2.1:1234"*"padding=5"* ]]
+  wait_for 5 check_filters absent
 }

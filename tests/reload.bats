@@ -2,7 +2,6 @@
 
 BATS_NO_PARALLELIZE_WITHIN_FILE=true
 TEST_NETWORK_ID="Mreload"
-load util
 load env/switch
 
 setup_file() {
@@ -36,20 +35,11 @@ teardown() {
   fi
 }
 
-wait_for() {
-  for attempt in {1..200}; do
-    if "$@"; then return 0; fi
-    sleep 0.1
-  done
-  echo "timed out waiting for $*" >&2
-  return 1
-}
-
 start_client() {
   "${client[@]}" "$mimic" run "$client_if" -xskb $MIMIC_TEST_EXTRA_ARGS "$@" >"$log" 2>&1 &
   pid=$!
   pids+=("$pid")
-  wait_for grep -q "successfully deployed" "$log"
+  wait_for 20 grep -q "successfully deployed" "$log"
 }
 
 show_client() {
@@ -68,18 +58,18 @@ reload() {
   local result="${1:-configuration reloaded}" count
   count=$(grep -c "$result" "$log" || true)
   kill -HUP "$pid"
-  wait_for reload_count "$result" "$((count + 1))"
+  wait_for 20 reload_count "$result" "$((count + 1))"
   kill -0 "$pid"
 }
 
 @test "show prints an unprefixed overview after a reload silences info logs" {
   : >"$conf"
   start_client -F "$conf"
-  wait_for grep -q 'Info.*Link Type:' "$log"
+  wait_for 20 grep -q 'Info.*Link Type:' "$log"
 
   printf 'log.verbosity=error\nfilter=local=%s:1000\n' "$first" >"$conf"
   kill -HUP "$pid"
-  wait_for has_filter "local=$first:1000"
+  wait_for 20 has_filter "local=$first:1000"
   local overview
   overview=$(show_client -p)
   [[ "$overview" == *"Link Type:"* && "$overview" != *"Info"* ]]
@@ -107,7 +97,7 @@ reload() {
   [[ "$output" == *"padding 3"* && "$output" == *"remote=$second:2000"* ]]
   [[ "$output" != *"local=$first:1000"* ]]
   ip -n "${netns[0]}" addr add 192.0.2.88/24 dev "${veth[0]}"
-  wait_for has_filter "local=192.0.2.88:3000"
+  wait_for 20 has_filter "local=192.0.2.88:3000"
   : >"$conf"
   reload
   ip -n "${netns[0]}" addr del 192.0.2.88/24 dev "${veth[0]}"
@@ -182,7 +172,7 @@ block_reload() {
   mkfifo "$conf"
   exec 8<>"$conf"
   kill -HUP "$pid"
-  wait_for worker_reading
+  wait_for 20 worker_reading
 }
 
 @test "a busy worker coalesces SIGHUP and can be stopped without waiting for input" {
@@ -194,12 +184,12 @@ block_reload() {
   for i in {1..10}; do kill -HUP "$pid"; done
   echo "filter=local=$first:1004" >&8
   exec 8>&-
-  wait_for reload_count "configuration reloaded" 2
+  wait_for 20 reload_count "configuration reloaded" 2
   has_filter "local=$first:1005"
   [ "$(grep -c 'configuration reloaded' "$log")" -eq 2 ]
   block_reload
   kill -TERM "$pid"
-  wait_for test ! -d "/proc/$pid"
+  wait_for 20 test ! -d "/proc/$pid"
   exec 8>&-
   wait "$pid"
   pids=()
@@ -215,7 +205,7 @@ block_reload() {
   pids+=("$!")
   printf 'filter=local=%s:%s\nlog.verbosity=info\n' "$first" "$port1" >"$conf"
   start_client -F "$conf"
-  wait_for grep -q "successfully deployed" "$peer_log"
+  wait_for 20 grep -q "successfully deployed" "$peer_log"
   "${server[@]}" socat -u "udp4-recv:$port2" - >"$received" &
   pids+=("$!")
   # Wait for both sockets and the first handshake before measuring continuity.
@@ -233,9 +223,9 @@ block_reload() {
   [ "$(show_client -c)" = "$before" ]
   local payload=after
   printf '%s' "$payload" | "${client[@]}" socat -u - "udp4-sendto:$second:$port2,sourceport=$port1"
-  wait_for grep -q "$payload" "$received"
+  wait_for 20 grep -q "$payload" "$received"
   # Only the BPF program logs data packets. Userspace control packets have length zero.
-  wait_for grep -q "sent - len=${#payload}," "$log"
+  wait_for 20 grep -q "sent - len=${#payload}," "$log"
   : >"$conf"
   reload
   [[ "$(show_client -c)" == *"no active connection"* ]]

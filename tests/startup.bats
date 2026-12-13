@@ -1,5 +1,7 @@
 #!/usr/bin/env bats
 
+load util
+
 setup() {
   [ "$UID" -eq 0 ] || skip
   ns="Mstartup-$BATS_TEST_NUMBER-$$"
@@ -17,11 +19,7 @@ setup() {
 }
 
 teardown() {
-  if [ -n "${pid:-}" ]; then
-    kill -TERM "$pid" || true
-    wait "$pid" || true
-  fi
-  if [ -n "${ns:-}" ]; then ip netns del "$ns"; fi
+  teardown_namespace
 }
 
 xdp_id() {
@@ -129,11 +127,7 @@ add_egress_filter() {
   log="$BATS_TEST_TMPDIR/mimic.log"
   "${mimic[@]}" >"$log" 2>&1 &
   pid=$!
-  for _ in {1..100}; do
-    grep -q "successfully deployed" "$log" && break
-    sleep 0.05
-  done
-  grep -q "successfully deployed" "$log"
+  wait_for 5 grep -q "successfully deployed" "$log"
   "${tc[@]}" filter replace dev mstart0 egress pref 1 handle 1 bpf da obj "$pass" sec tc
   ip -n "$ns" -force link set mstart0 xdpgeneric obj "$pass" sec xdp
   filters=$(egress_filters)

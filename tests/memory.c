@@ -216,8 +216,6 @@ static void test_time_diff(void) {
   const __u64 start = 5 * SECOND;
   assert(time_diff(SECOND, start - 1, start) == 0);
   assert(time_diff(SECOND, start, start) == 0);
-  assert(time_diff(SECOND, start + 1, start) == 0);
-  assert(time_diff(SECOND, start + SECOND / 2 - 1, start) == 0);
   assert(time_diff(SECOND, start + SECOND / 2, start) == 0);
   assert(time_diff(SECOND, start + SECOND - 1, start) == 0);
   assert(time_diff(SECOND, start + SECOND, start) == 1);

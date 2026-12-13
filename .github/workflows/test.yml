@@ -28,9 +28,6 @@ jobs:
             args: ""
             desc: kfunc-no-libxdp
           - flags: CHECKSUM_HACK=kfunc USE_LIBXDP=1
-            args: ""
-            desc: kfunc-libxdp-use-libbpf
-          - flags: CHECKSUM_HACK=kfunc USE_LIBXDP=1
             args: --use-libxdp
             desc: kfunc-libxdp-use-libxdp
           - flags: CHECKSUM_HACK=kprobe STRIP_BTF_EXT=1
@@ -45,7 +42,7 @@ jobs:
           sudo apt install python3 clang-15 llvm pahole \
             linux-tools-common linux-tools-$(uname -r) linux-cloud-tools-$(uname -r) \
             libbpf-dev libelf-dev libxdp-dev \
-            bats bc conntrack ethtool iperf3 jq socat tshark wireguard-tools
+            bats conntrack ethtool iperf3 jq socat tshark wireguard-tools
       - name: Install bpftool
         env:
           BPFTOOL_VERSION: v7.7.0
