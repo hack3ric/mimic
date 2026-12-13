@@ -173,6 +173,12 @@ int egress_handler(struct __sk_buff* skb) {
         bpf_spin_unlock(&conn->lock);
         return TC_ACT_STOLEN;
       }
+      // An idle connection may have outlived its original filter settings.
+      if (settings->handshake.interval == 0) {
+        bpf_spin_unlock(&conn->lock);
+        return TC_ACT_STOLEN;
+      }
+      conn->settings = *settings;
       conn->state = CONN_SYN_SENT;
       seq = conn->seq = random;
       conn->seq += 1;

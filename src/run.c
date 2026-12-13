@@ -269,16 +269,65 @@ cleanup:
   return retcode;
 }
 
+// The match order differs between ingress and egress, but either endpoint
+// keeps an existing connection alive. Only ENOENT means a rule is absent.
+static int connection_matches(int fd, const struct conn_tuple* conn) {
+  struct filter_info info;
+  struct filter local = {.origin = O_LOCAL, .ip = conn->local, .port = conn->local_port};
+  struct filter remote = {.origin = O_REMOTE, .ip = conn->remote, .port = conn->remote_port};
+  int err = bpf_map_lookup_elem(fd, &local, &info);
+  if (err == -ENOENT) err = bpf_map_lookup_elem(fd, &remote, &info);
+  return err == -ENOENT ? 0 : err ?: 1;
+}
+
+static int retire_unmatched(int conns_fd, int whitelist_fd, const char* ifname) {
+  struct bpf_map_iter iter = {.map_fd = conns_fd, .map_name = "mimic_conns"};
+  struct conn_tuple next;
+  int more = try(bpf_map_iter_next(&iter, &next));
+  while (more) {
+    struct conn_tuple key = next;
+    // Advancing after deleting the current key would restart the iteration.
+    more = try(bpf_map_iter_next(&iter, &next));
+    if (try(connection_matches(whitelist_fd, &key))) continue;
+    struct connection conn;
+    int err = bpf_map_lookup_and_delete_elem_flags(conns_fd, &key, &conn, BPF_F_LOCK);
+    if (err == -ENOENT) continue;
+    try(err);
+    if (conn.state != CONN_IDLE) send_ctrl_packet(&key, TCP_FLAG_RST, conn.seq, 0, 0, ifname);
+    packet_buf_free((struct packet_buf*)(uintptr_t)conn.pktbuf);
+    log_conn(LOG_INFO, &key, _("connection removed by configuration reload"));
+  }
+  return 0;
+}
+
 struct handle_rb_event_ctx {
   struct bpf_map* conns;
   const char* ifname;
+  const struct whitelist* active;
   bool stopping;
 };
+
+// A packet already queued by the previous filter set may outlive its
+// connection. Drop its work, but always release buffers owned by the ring.
+static bool discard_rb_event(const struct handle_rb_event_ctx* ctx, const struct rb_item* item) {
+  if (ctx->stopping) return true;
+  const struct conn_tuple* key;
+  switch (item->type) {
+    case RB_ITEM_SEND_OPTIONS: key = &item->send_options.conn; break;
+    case RB_ITEM_STORE_PACKET: key = &item->store_packet.conn_key; break;
+    case RB_ITEM_CONSUME_PKTBUF:
+      if (!item->pktbuf) return false;
+      key = &((struct packet_buf*)(uintptr_t)item->pktbuf)->conn;
+      break;
+    default: return false;
+  }
+  return connection_matches(ctx->active->fd, key) <= 0;
+}
 
 static int handle_rb_event(void* data_ctx, void* data, size_t data_sz) {
   struct handle_rb_event_ctx* ctx = data_ctx;
   struct rb_item* item = data;
-  if (ctx->stopping) {
+  if (discard_rb_event(ctx, item)) {
     if (item->type == RB_ITEM_CONSUME_PKTBUF || item->type == RB_ITEM_FREE_PKTBUF)
       packet_buf_free((struct packet_buf*)(uintptr_t)item->pktbuf);
     return 0;
@@ -490,7 +539,7 @@ static inline int run_bpf(struct run_args* args, const struct run_args* base, in
                           int ifindex) {
   const char* ifname = args->ifname;
   struct reload job = RELOAD_INIT;
-  bool reload_requested = false;
+  bool reload_requested = false, retire_pending = false;
   int retcode;
   struct mimic_bpf* skel = NULL;
   raii(closep) int epfd = -1, sfd = -1, timer = -1;
@@ -517,7 +566,7 @@ static inline int run_bpf(struct run_args* args, const struct run_args* base, in
 #endif
 
   struct ring_buffer* rb = NULL;
-  struct handle_rb_event_ctx ctx = {.ifname = ifname};
+  struct handle_rb_event_ctx ctx = {.ifname = ifname, .active = &active};
 
   // Block signals before attaching anything. signalfd will deliver them to
   // the event loop even if they arrive during startup.
@@ -681,6 +730,10 @@ static inline int run_bpf(struct run_args* args, const struct run_args* base, in
       } else if (events[i].data.fd == timer) {
         __u64 expirations;
         read(timer, &expirations, sizeof(expirations));
+        if (retire_pending) {
+          retire_pending = retire_unmatched(mimic_conns_fd, active.fd, ifname) < 0;
+          if (retire_pending) continue;
+        }
         retcode = do_routine(mimic_conns_fd, ifname);
 
       } else if (events[i].data.fd == active.rtnl) {
@@ -700,6 +753,11 @@ static inline int run_bpf(struct run_args* args, const struct run_args* base, in
         log_error(_("configuration reload failed, keeping previous configuration"));
       } else {
         skel->bss->log_verbosity = log_verbosity;
+        retcode = retire_unmatched(mimic_conns_fd, active.fd, ifname);
+        retire_pending = retcode < 0;
+        if (retire_pending)
+          log_error(_("failed to retire unmatched connections, will retry: %s"),
+                    strerror(-retcode));
         log_info(_("configuration reloaded from %s"), base->file);
       }
       reload_destroy(&job);

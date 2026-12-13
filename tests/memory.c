@@ -80,7 +80,8 @@ int __wrap_bpf_map_get_next_key(int fd, const void* key, void* next_key) {
   unsigned int i = key ? ((const struct conn_tuple*)key)->local_port : 0;
   for (; i < 2; i++) {
     if (present[i]) {
-      *(struct conn_tuple*)next_key = (struct conn_tuple){.local_port = i + 1};
+      *(struct conn_tuple*)next_key =
+        (struct conn_tuple){.local_port = i + 1, .remote_port = i == 1 ? 42 : 0};
       return 0;
     }
   }
@@ -99,6 +100,48 @@ int __wrap_bpf_map_delete_elem(int fd, const void* key) {
   assert(i < 2 && present[i]);
   present[i] = false;
   return 0;
+}
+
+static int lookup_error;
+
+int __wrap_bpf_map_lookup_elem(int fd, const void* key, void* value) {
+  UNUSED(fd);
+  UNUSED(value);
+  const struct filter* f = key;
+  if (lookup_error) return lookup_error;
+  return f->origin == O_REMOTE && f->port == 42 ? 0 : -ENOENT;
+}
+
+int __wrap_bpf_map_lookup_and_delete_elem_flags(int fd, const void* key, void* value, __u64 flags) {
+  int err = __wrap_bpf_map_lookup_elem_flags(fd, key, value, flags);
+  return err ?: __wrap_bpf_map_delete_elem(fd, key);
+}
+
+static void test_retire_unmatched(void) {
+  struct whitelist active = WHITELIST_INIT;
+  struct handle_rb_event_ctx ctx = {.active = &active};
+  struct conn_tuple key = {.local_port = 1};
+  struct packet_buf* buf = packet_buf_new(&key);
+  assert(buf && packet_buf_push(buf, packet, sizeof(packet), false) == 0);
+  map_conns[0] = (struct connection){.pktbuf = (__u64)(uintptr_t)buf};
+  map_conns[1] = (struct connection){.state = CONN_ESTABLISHED};
+  present[0] = present[1] = true;
+  lookup_error = -EIO;
+  assert(retire_unmatched(0, 0, "lo") == -EIO && present[0] && present[1]);
+  lookup_error = 0;
+  assert(retire_unmatched(0, 0, "lo") == 0);
+  assert(!present[0] && present[1] && allocations == 0);
+  present[1] = false;
+
+  // A queued consume event owns a detached buffer after the map entry is gone.
+  buf = packet_buf_new(&key);
+  assert(buf && packet_buf_push(buf, packet, sizeof(packet), false) == 0);
+  struct rb_item item = {.type = RB_ITEM_CONSUME_PKTBUF, .pktbuf = (__u64)(uintptr_t)buf};
+  assert(handle_rb_event(&ctx, &item, sizeof(item)) == 0 && allocations == 0);
+  item = (struct rb_item){.type = RB_ITEM_SEND_OPTIONS, .send_options.conn = key};
+  assert(discard_rb_event(&ctx, &item));
+  item.send_options.conn.remote_port = 42;
+  assert(!discard_rb_event(&ctx, &item));
 }
 
 static void test_packet_allocations(void) {
@@ -176,13 +219,14 @@ static void test_routine_allocations(void) {
 }
 
 static void test_ring_buffer_events(void) {
-  struct handle_rb_event_ctx ctx = {};
+  struct whitelist active = WHITELIST_INIT;
+  struct handle_rb_event_ctx ctx = {.active = &active};
   struct {
     struct rb_item item;
     char payload[sizeof(packet)];
   } event = {
     .item.type = RB_ITEM_STORE_PACKET,
-    .item.store_packet = {.conn_key.local_port = 1, .len = sizeof(packet)},
+    .item.store_packet = {.conn_key = {.local_port = 1, .remote_port = 42}, .len = sizeof(packet)},
   };
   present[0] = true;
   map_conns[0] = (struct connection){.state = CONN_SYN_SENT};
@@ -213,6 +257,7 @@ int main(void) {
   test_store_packet();
   test_routine_allocations();
   test_ring_buffer_events();
+  test_retire_unmatched();
   puts("memory allocation tests passed");
   return 0;
 }
