@@ -69,11 +69,18 @@ static inline int set_ipv4_tcp_checksum(struct __sk_buff* skb, __u32 ip_end, __u
   __be32 sum = 0;
   __u32 off = 0;
   for (; off + sizeof(buf) <= tcp_len; off += sizeof(buf)) {
+    // Keep an explicit IPv4 length bound for the Linux 6.1 verifier.
+    barrier_var(off);
+    if (off > 0xffff - sizeof(buf)) return TC_ACT_SHOT;
     try_shot(bpf_skb_load_bytes(skb, ip_end + off, buf, sizeof(buf)));
     sum = bpf_csum_diff(NULL, 0, buf, sizeof(buf), sum);
   }
   __u32 tail = tcp_len % sizeof(buf);
   if (tail) {
+    // Keep the clamp separate from the zero check so the Linux 6.1 and 6.6
+    // verifiers can prove the read length is positive even with Clang 16.
+    barrier_var(tail);
+    bpf_gt0_hack2(tail);
     __builtin_memset(buf, 0, sizeof(buf));
     try_shot(bpf_skb_load_bytes(skb, ip_end + off, buf, tail));
     sum = bpf_csum_diff(NULL, 0, buf, sizeof(buf), sum);
