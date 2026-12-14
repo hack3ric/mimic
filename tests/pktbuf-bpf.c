@@ -3,10 +3,14 @@
 #include <bpf/bpf.h>
 #include <linux/if_ether.h>
 #include <linux/ip.h>
+#include <linux/ipv6.h>
+#include <linux/pkt_cls.h>
 #include <linux/tcp.h>
+#include <linux/udp.h>
 #include <stdio.h>
 #include <stdlib.h>
 
+#include "common/checksum.h"
 #include "common/defs.h"
 #include "src/bpf_skel.h"
 #include "src/conn_update.h"
@@ -31,6 +35,87 @@ static int handle_event(void* ctx, void* data, size_t len) {
     release_type = item->type;
   }
   return 0;
+}
+
+static void test_ipv6_extensions(struct mimic_bpf* skel, int whitelist_fd) {
+  struct conn_tuple key = {.local_port = 12001, .remote_port = 12002};
+  assert(inet_pton(AF_INET6, "2001:db8::1", &key.local) == 1);
+  assert(inet_pton(AF_INET6, "2001:db8::2", &key.remote) == 1);
+  struct filter_info info = {.settings = DEFAULT_SETTINGS};
+  struct filter f = {.origin = O_LOCAL, .ip = key.local, .port = key.local_port};
+  assert(bpf_map_update_elem(whitelist_fd, &f, &info, BPF_ANY) == 0);
+  f.origin = O_REMOTE;
+  assert(bpf_map_update_elem(whitelist_fd, &f, &info, BPF_ANY) == 0);
+
+  struct headers {
+    struct ethhdr eth;
+    struct ipv6hdr ip;
+    __u8 hop[8], dest[16];
+  } __attribute__((packed));
+  struct {
+    struct headers hdr;
+    struct udphdr udp;
+    __u8 data[16];
+  } __attribute__((packed)) input = {
+    .hdr.eth.h_proto = htons(ETH_P_IPV6),
+    .hdr.ip = {.version = 6, .nexthdr = IPPROTO_HOPOPTS, .saddr = key.local, .daddr = key.remote},
+    .hdr.hop = {IPPROTO_DSTOPTS, 0},
+    .hdr.dest = {IPPROTO_UDP, 1},
+    .udp = {.source = htons(key.local_port), .dest = htons(key.remote_port)},
+    .data = "IPv6 extensions",
+  };
+  typeof(input) output;
+  struct {
+    struct headers hdr;
+    struct tcphdr tcp;
+    __u8 data[sizeof(input.data)];
+  } __attribute__((packed)) wire;
+  size_t ext_len = sizeof(input.hdr.hop) + sizeof(input.hdr.dest);
+  size_t udp_len = sizeof(input.udp) + sizeof(input.data);
+  size_t tcp_len = sizeof(wire.tcp) + sizeof(wire.data);
+  input.hdr.ip.payload_len = htons(ext_len + udp_len);
+  input.udp.len = htons(udp_len);
+  __u32 addrs =
+    calc_csum(&key.local, sizeof(key.local)) + calc_csum(&key.remote, sizeof(key.remote));
+  // calc_csum reads 16-bit words, but the packed frames only guarantee byte alignment.
+  __u16 segment[(sizeof(wire.tcp) + sizeof(wire.data) + 1) / 2];
+  memcpy(segment, (__u8*)&input + sizeof(input.hdr), udp_len);
+  input.udp.check = htons(csum_fold(addrs + IPPROTO_UDP + udp_len + calc_csum(segment, udp_len)));
+
+  int fd = bpf_map__fd(skel->maps.mimic_conns);
+  struct connection conn = conn_init(&DEFAULT_SETTINGS, 0);
+  conn.state = CONN_ESTABLISHED;
+  conn.seq = 100;
+  conn.peer_window = DEFAULT_WINDOW;
+  assert(bpf_map_update_elem(fd, &key, &conn, BPF_ANY) == 0);
+  LIBBPF_OPTS(bpf_test_run_opts, tx, .data_in = &input, .data_size_in = sizeof(input),
+              .data_out = &wire, .data_size_out = sizeof(wire));
+  assert(bpf_prog_test_run_opts(bpf_program__fd(skel->progs.egress_handler), &tx) == 0);
+  assert(tx.retval == TC_ACT_OK && tx.data_size_out == sizeof(wire));
+  assert(wire.hdr.ip.nexthdr == IPPROTO_HOPOPTS && wire.hdr.hop[0] == IPPROTO_DSTOPTS);
+  assert(wire.hdr.dest[0] == IPPROTO_TCP && ntohs(wire.hdr.ip.payload_len) == ext_len + tcp_len);
+  memcpy(segment, (__u8*)&wire + sizeof(wire.hdr), tcp_len);
+  assert(csum_fold(addrs + IPPROTO_TCP + tcp_len + calc_csum(segment, tcp_len)) == 0);
+
+  // Feed the TC output to XDP on the receiving side of the same connection.
+  swap(key.local, key.remote);
+  swap(key.local_port, key.remote_port);
+  assert(bpf_map_update_elem(fd, &key, &conn, BPF_ANY) == 0);
+  LIBBPF_OPTS(bpf_test_run_opts, rx, .data_in = &wire, .data_size_in = sizeof(wire),
+              .data_out = &output, .data_size_out = sizeof(output));
+  assert(bpf_prog_test_run_opts(bpf_program__fd(skel->progs.ingress_handler), &rx) == 0);
+  assert(rx.retval == XDP_PASS && rx.data_size_out == sizeof(output));
+  assert(memcmp(&input, &output, sizeof(input)) == 0);
+  assert(bpf_map_lookup_elem_flags(fd, &key, &conn, BPF_F_LOCK) == 0);
+  assert(conn.ack_seq == 100 + sizeof(input.data));
+
+  // A fragment with more data to come cannot be translated in isolation.
+  input.hdr.ip.nexthdr = IPPROTO_FRAGMENT;
+  input.hdr.hop[3] = 1;
+  tx.data_size_out = sizeof(wire);
+  assert(bpf_prog_test_run_opts(bpf_program__fd(skel->progs.egress_handler), &tx) == 0);
+  assert(tx.retval == TC_ACT_OK && tx.data_size_out == sizeof(input));
+  assert(memcmp(&input, &wire, sizeof(input)) == 0);
 }
 
 int main(void) {
@@ -84,6 +169,8 @@ int main(void) {
   assert(whitelist_fd >= 0);
   assert(bpf_map_update_elem(whitelist_fd, &f, &info, BPF_ANY) == 0);
   assert(whitelist_activate(bpf_map__fd(skel->maps.mimic_filters), whitelist_fd) == 0);
+  test_ipv6_extensions(skel, whitelist_fd);
+  puts("BPF IPv6 extension header tests passed");
   close(whitelist_fd);
   LIBBPF_OPTS(bpf_test_run_opts, opts, .data_in = &pkt,
               .data_size_in = offsetof(typeof(pkt), options));

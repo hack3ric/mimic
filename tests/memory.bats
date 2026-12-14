@@ -8,7 +8,7 @@
   "${memcheck[@]}" "$BATS_TEST_DIRNAME/../out/test-memory"
 }
 
-@test "BPF packet buffer ownership and TCP option parsing" {
+@test "BPF preserves packet ownership, parses TCP options and round-trips IPv6 extension headers" {
   [ "$UID" -eq 0 ] || skip
   "$BATS_TEST_DIRNAME/../out/test-pktbuf-bpf"
 }

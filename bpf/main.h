@@ -198,6 +198,29 @@ static inline bool ipv6_is_ext(__u8 nexthdr) {
   }
 }
 
+// Return the field that names the transport protocol. IPv6 payload_len includes
+// the extension headers, so callers also need their combined length.
+static __always_inline __u8* ipv6_transport_proto(struct ipv6hdr* ipv6, void* data_end,
+                                                  __u32* ext_len) {
+  __u8* next = &ipv6->nexthdr;
+  __u32 len = 0;
+  for (int i = 0; i < 8 && ipv6_is_ext(*next); i++) {
+    struct ipv6_opt_hdr* opt = (void*)(ipv6 + 1) + len;
+    if ((void*)opt + 8 > data_end) return NULL;
+    if (*next == IPPROTO_FRAGMENT) {
+      struct frag_hdr* frag = (void*)opt;
+      // Leave fragmented datagrams unchanged. An atomic fragment's reserved
+      // byte reads as hdrlen 0, giving the correct fixed length of eight bytes.
+      if (frag->frag_off || frag->reserved) break;
+    }
+    len += (opt->hdrlen + 1) << 3;
+    next = &opt->nexthdr;
+  }
+  if (len > ntohs(ipv6->payload_len)) return NULL;
+  *ext_len = len;
+  return next;
+}
+
 // HACK: make verifier happy
 // Probably related:
 // https://lore.kernel.org/bpf/f464186c-0353-9f9e-0271-e70a30e2fcdb@linux.dev/T/

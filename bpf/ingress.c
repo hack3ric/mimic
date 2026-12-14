@@ -129,7 +129,8 @@ SEC("xdp.frags")
 int ingress_handler(struct xdp_md* xdp) {
   struct iphdr* ipv4 = NULL;
   struct ipv6hdr* ipv6 = NULL;
-  __u32 l2_end, ip_end, ip_payload_len, ip_proto = 0;
+  __u8* ipv6_proto = NULL;
+  __u32 l2_end, ip_end, transport_len, ip_proto = 0;
 
   switch (link_type) {
     case LINK_ETH:
@@ -159,19 +160,15 @@ int ingress_handler(struct xdp_md* xdp) {
 
   if (ipv4) {
     ip_end = l2_end + (ipv4->ihl << 2);
-    ip_payload_len = ntohs(ipv4->tot_len) - (ipv4->ihl << 2);
+    transport_len = ntohs(ipv4->tot_len) - (ipv4->ihl << 2);
     ip_proto = ipv4->protocol;
   } else if (ipv6) {
-    ip_proto = ipv6->nexthdr;
-    ip_end = l2_end + sizeof(*ipv6);
-    struct ipv6_opt_hdr* opt = NULL;
-    for (int i = 0; i < 8; i++) {
-      if (!ipv6_is_ext(ip_proto)) break;
-      redecl_drop(struct ipv6_opt_hdr, opt, ip_end, xdp);
-      ip_proto = opt->nexthdr;
-      ip_end += (opt->hdrlen + 1) << 3;
-    }
-    ip_payload_len = ntohs(ipv6->payload_len);
+    __u32 ext_len;
+    ipv6_proto = ipv6_transport_proto(ipv6, xdp_data_end(xdp), &ext_len);
+    if (!ipv6_proto) return XDP_DROP;
+    ip_proto = *ipv6_proto;
+    ip_end = l2_end + sizeof(*ipv6) + ext_len;
+    transport_len = ntohs(ipv6->payload_len) - ext_len;
   }
 
   if (ip_proto != IPPROTO_TCP) return XDP_PASS;
@@ -180,7 +177,9 @@ int ingress_handler(struct xdp_md* xdp) {
   struct filter_settings* settings = matches_whitelist(QUARTET_TCP);
   if (!settings) return XDP_PASS;
   struct conn_tuple conn_key = gen_conn_key(QUARTET_TCP);
-  __u32 payload_len = ip_payload_len - (tcp->doff << 2);
+  __u32 tcp_hdr_len = tcp->doff << 2;
+  if (tcp_hdr_len < sizeof(*tcp) || tcp_hdr_len > transport_len) return XDP_DROP;
+  __u32 payload_len = transport_len - tcp_hdr_len;
 
   log_tcp(true, &conn_key, tcp, payload_len);
   struct connection* conn = bpf_map_lookup_elem(&mimic_conns, &conn_key);
@@ -432,7 +431,7 @@ int ingress_handler(struct xdp_md* xdp) {
     ipv4->check = htons(csum_fold(ipv4_csum));
   } else if (ipv6) {
     ipv6->payload_len = htons(ntohs(ipv6->payload_len) - reserve_len);
-    ipv6->nexthdr = IPPROTO_UDP;
+    *ipv6_proto = IPPROTO_UDP;
   }
 
   struct tcphdr old_tcp = *tcp;
@@ -440,18 +439,18 @@ int ingress_handler(struct xdp_md* xdp) {
   __u32 csum = (__u16)~ntohs(tcp->check);
 
   __be32 csum_diff = 0;
-  try_xdp(restore_data(xdp, ip_end + sizeof(*tcp), ip_end + ip_payload_len, &csum_diff, padding));
+  try_xdp(restore_data(xdp, ip_end + sizeof(*tcp), ip_end + transport_len, &csum_diff, padding));
   decl_drop(struct udphdr, udp, ip_end, xdp);
   csum += u32_fold(ntohl(csum_diff));
 
-  __u16 udp_len = ip_payload_len - reserve_len;
+  __u16 udp_len = transport_len - reserve_len;
   udp->len = htons(udp_len);
 
   udp->check = 0;
   csum_diff = bpf_csum_diff((__be32*)&old_tcp, sizeof(old_tcp), (__be32*)udp, sizeof(*udp), 0);
   csum += u32_fold(ntohl(csum_diff));
 
-  __be16 oldlen = htons(ip_payload_len);
+  __be16 oldlen = htons(transport_len);
   struct ph_part old_ph = {.protocol = IPPROTO_TCP, .len = oldlen};
   struct ph_part new_ph = {.protocol = IPPROTO_UDP, .len = udp->len};
   csum_diff = bpf_csum_diff((__be32*)&old_ph, sizeof(old_ph), (__be32*)&new_ph, sizeof(new_ph), 0);

@@ -66,6 +66,7 @@ SEC("tc")
 int egress_handler(struct __sk_buff* skb) {
   struct iphdr* ipv4 = NULL;
   struct ipv6hdr* ipv6 = NULL;
+  __u8* ipv6_proto = NULL;
   __u32 l2_end, ip_end, ip_proto = 0;
 
   switch (link_type) {
@@ -98,15 +99,11 @@ int egress_handler(struct __sk_buff* skb) {
     ip_end = l2_end + (ipv4->ihl << 2);
     ip_proto = ipv4->protocol;
   } else if (ipv6) {
-    ip_proto = ipv6->nexthdr;
-    ip_end = l2_end + sizeof(*ipv6);
-    struct ipv6_opt_hdr* opt = NULL;
-    for (int i = 0; i < 8; i++) {
-      if (!ipv6_is_ext(ip_proto)) break;
-      redecl_shot(struct ipv6_opt_hdr, opt, ip_end, skb);
-      ip_proto = opt->nexthdr;
-      ip_end += (opt->hdrlen + 1) << 3;
-    }
+    __u32 ext_len;
+    ipv6_proto = ipv6_transport_proto(ipv6, skb_data_end(skb), &ext_len);
+    if (!ipv6_proto) return TC_ACT_SHOT;
+    ip_proto = *ipv6_proto;
+    ip_end = l2_end + sizeof(*ipv6) + ext_len;
   }
 
   if (ip_proto != IPPROTO_UDP) return TC_ACT_OK;
@@ -237,7 +234,7 @@ int egress_handler(struct __sk_buff* skb) {
     try_shot(bpf_l3_csum_replace(skb, off, htons(IPPROTO_UDP), htons(IPPROTO_TCP), 2));
   } else if (ipv6) {
     ipv6->payload_len = htons(ntohs(ipv6->payload_len) + reserve_len);
-    ipv6->nexthdr = IPPROTO_TCP;
+    *ipv6_proto = IPPROTO_TCP;
   }
 
   __be32 csum_diff = 0;
