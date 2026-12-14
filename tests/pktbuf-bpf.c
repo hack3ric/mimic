@@ -2,11 +2,11 @@
 #include <assert.h>
 #include <bpf/bpf.h>
 #include <linux/if_ether.h>
-#include <linux/ip.h>
 #include <linux/ipv6.h>
 #include <linux/pkt_cls.h>
 #include <linux/tcp.h>
 #include <linux/udp.h>
+#include <netinet/ip.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -35,6 +35,63 @@ static int handle_event(void* ctx, void* data, size_t len) {
     release_type = item->type;
   }
   return 0;
+}
+
+static void test_ipv4_fragments(struct mimic_bpf* skel, const struct conn_tuple* key,
+                                bool ingress) {
+  int fd = bpf_map__fd(skel->maps.mimic_conns);
+  struct connection conn = conn_init(&DEFAULT_SETTINGS, 0);
+  conn.state = CONN_ESTABLISHED;
+  conn.peer_window = DEFAULT_WINDOW;
+  assert(bpf_map_update_elem(fd, key, &conn, BPF_ANY) == 0);
+
+  // Even the later fragment starts with bytes that look like a matching transport header.
+  struct {
+    struct ethhdr eth;
+    struct iphdr ip;
+    union {
+      __u8 payload[24];
+      struct udphdr udp;
+      struct tcphdr tcp;
+    };
+  } __attribute__((packed)) pkt = {
+    .eth.h_proto = htons(ETH_P_IP),
+    .ip = {.version = 4, .ihl = 5, .tot_len = htons(sizeof(pkt.ip) + sizeof(pkt.payload))},
+  };
+  if (ingress) {
+    pkt.ip.protocol = IPPROTO_TCP;
+    pkt.ip.saddr = key->remote.s6_addr32[3];
+    pkt.ip.daddr = key->local.s6_addr32[3];
+    pkt.tcp = (struct tcphdr){
+      .source = htons(key->remote_port), .dest = htons(key->local_port), .doff = 5, .ack = 1};
+  } else {
+    pkt.ip.protocol = IPPROTO_UDP;
+    pkt.ip.saddr = key->local.s6_addr32[3];
+    pkt.ip.daddr = key->remote.s6_addr32[3];
+    pkt.udp = (struct udphdr){.source = htons(key->local_port),
+                              .dest = htons(key->remote_port),
+                              .len = htons(2 * sizeof(pkt.payload))};
+  }
+
+  int prog = bpf_program__fd(ingress ? skel->progs.ingress_handler : skel->progs.egress_handler);
+  __u8 output[sizeof(pkt) + sizeof(struct tcphdr) - sizeof(struct udphdr)];
+  // First fragment, final fragment (offset in eight-byte units), and an intact DF packet.
+  const __u16 frag_off[] = {IP_MF, sizeof(pkt.payload) / 8, IP_DF};
+  for (size_t i = 0; i < sizeof_array(frag_off); i++) {
+    pkt.ip.frag_off = htons(frag_off[i]);
+    if (frag_off[i] == IP_DF && !ingress) pkt.udp.len = htons(sizeof(pkt.payload));
+    LIBBPF_OPTS(bpf_test_run_opts, opts, .data_in = &pkt, .data_size_in = sizeof(pkt),
+                .data_out = output, .data_size_out = sizeof(output));
+    assert(bpf_prog_test_run_opts(prog, &opts) == 0);
+    assert(opts.retval == (ingress ? XDP_PASS : TC_ACT_OK));
+    if (frag_off[i] == IP_DF) {
+      assert(output[offsetof(typeof(pkt), ip.protocol)] == (ingress ? IPPROTO_UDP : IPPROTO_TCP));
+      continue;
+    }
+    assert(opts.data_size_out == sizeof(pkt) && !memcmp(output, &pkt, sizeof(pkt)));
+    assert(bpf_map_lookup_elem_flags(fd, key, &conn, BPF_F_LOCK) == 0);
+    assert(conn.seq == 0 && conn.ack_seq == 0 && conn.retry_tstamp == 0);
+  }
 }
 
 static void test_ipv6_extensions(struct mimic_bpf* skel, int whitelist_fd, bool probe) {
@@ -190,6 +247,9 @@ int main(void) {
   assert(whitelist_fd >= 0);
   assert(bpf_map_update_elem(whitelist_fd, &f, &info, BPF_ANY) == 0);
   assert(whitelist_activate(bpf_map__fd(skel->maps.mimic_filters), whitelist_fd) == 0);
+  test_ipv4_fragments(skel, &key, false);
+  test_ipv4_fragments(skel, &key, true);
+  puts("BPF IPv4 fragment tests passed");
   test_ipv6_extensions(skel, whitelist_fd, false);
   test_ipv6_extensions(skel, whitelist_fd, true);
   puts("BPF IPv6 extension header and window probe padding tests passed");

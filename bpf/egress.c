@@ -96,6 +96,7 @@ int egress_handler(struct __sk_buff* skb) {
   }
 
   if (ipv4) {
+    if (ipv4_is_fragment(ipv4)) return TC_ACT_OK;
     ip_end = l2_end + (ipv4->ihl << 2);
     ip_proto = ipv4->protocol;
   } else if (ipv6) {

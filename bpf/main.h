@@ -187,6 +187,11 @@ static __always_inline void use_pktbuf(struct rb_item* item, enum rb_item_type t
 #define log_trace(fmt, ...) \
   if (unlikely(LOG_ALLOW_TRACE)) _log_rbprintf(LOG_TRACE, fmt, ##__VA_ARGS__)
 
+static inline bool ipv4_is_fragment(const struct iphdr* ipv4) {
+  const __u16 more_fragments = 0x2000, offset_mask = 0x1fff;
+  return ipv4->frag_off & htons(more_fragments | offset_mask);
+}
+
 static inline bool ipv6_is_ext(__u8 nexthdr) {
   switch (nexthdr) {
     case IPPROTO_HOPOPTS:

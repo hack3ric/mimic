@@ -159,6 +159,7 @@ int ingress_handler(struct xdp_md* xdp) {
   }
 
   if (ipv4) {
+    if (ipv4_is_fragment(ipv4)) return XDP_PASS;
     ip_end = l2_end + (ipv4->ihl << 2);
     transport_len = ntohs(ipv4->tot_len) - (ipv4->ihl << 2);
     ip_proto = ipv4->protocol;
