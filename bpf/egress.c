@@ -19,7 +19,7 @@ static inline int mangle_data(struct __sk_buff* skb, __u16 offset, __be32* csum_
   __u32 copy_len = min(data_len, reserve_len);
 
   if (likely(copy_len > 0 && copy_len <= MAX_RESERVE_LEN)) {
-    bpf_gt0_hack1(copy_len);
+    copy_len = nonzero_len(copy_len);
     try_shot(bpf_skb_load_bytes(skb, offset, buf + 1, copy_len));
     try_shot(bpf_skb_store_bytes(skb, skb->len - copy_len, buf + 1, copy_len, 0));
 
@@ -31,7 +31,7 @@ static inline int mangle_data(struct __sk_buff* skb, __u16 offset, __be32* csum_
   }
 
   if (padding_len > 0) {
-    bpf_gt0_hack2(padding_len);
+    padding_len = nonzero_len(padding_len);
     padding_len = min(padding_len, MAX_PADDING_LEN);
 
     for (size_t i = 0; i < padding_len / 4 + !!(padding_len % 4); i++)
@@ -77,10 +77,7 @@ static inline int set_ipv4_tcp_checksum(struct __sk_buff* skb, __u32 ip_end, __u
   }
   __u32 tail = tcp_len % sizeof(buf);
   if (tail) {
-    // Keep the clamp separate from the zero check so the Linux 6.1 and 6.6
-    // verifiers can prove the read length is positive even with Clang 16.
-    barrier_var(tail);
-    bpf_gt0_hack2(tail);
+    tail = nonzero_len(tail);
     __builtin_memset(buf, 0, sizeof(buf));
     try_shot(bpf_skb_load_bytes(skb, ip_end + off, buf, tail));
     sum = bpf_csum_diff(NULL, 0, buf, sizeof(buf), sum);

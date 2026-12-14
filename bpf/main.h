@@ -226,19 +226,12 @@ static __always_inline __u8* ipv6_transport_proto(struct ipv6hdr* ipv6, void* da
   return next;
 }
 
-// HACK: make verifier happy
-// Probably related:
-// https://lore.kernel.org/bpf/f464186c-0353-9f9e-0271-e70a30e2fcdb@linux.dev/T/
-#define bpf_gt0_hack1(val)    \
-  ({                          \
-    if ((val) < 2) (val) = 1; \
-  })
-#define bpf_gt0_hack2(val) \
-  ({                       \
-    if ((val) < 2)         \
-      (val) = 1;           \
-    else if ((val) < 3)    \
-      (val) = 2;           \
-  })
+// Call only after checking len != 0. The barrier keeps Clang from folding
+// the clamp into that check. With len < 1 here, Clang 16 can still emit code
+// that leaves the lower bound at zero on Linux 6.1 and 6.6.
+static __always_inline __u32 nonzero_len(__u32 len) {
+  barrier_var(len);
+  return len < 2 ? 1 : len;
+}
 
 #endif  // MIMIC_BPF_MIMIC_H

@@ -27,7 +27,7 @@ static inline int restore_data(struct xdp_md* xdp, __u16 offset, __u32 buf_len, 
   __u32 copy_len = min(data_len, reserve_len);
 
   if (padding_len > 0) {
-    bpf_gt0_hack2(padding_len);
+    padding_len = nonzero_len(padding_len);
     padding_len = min(padding_len, MAX_PADDING_LEN);
 
     try_drop(bpf_xdp_load_bytes(xdp, offset, buf, padding_len));
@@ -37,7 +37,7 @@ static inline int restore_data(struct xdp_md* xdp, __u16 offset, __u32 buf_len, 
   }
 
   if (likely(copy_len > 0 && copy_len <= MAX_RESERVE_LEN)) {
-    bpf_gt0_hack1(copy_len);
+    copy_len = nonzero_len(copy_len);
     try_drop(bpf_xdp_load_bytes(xdp, buf_len - copy_len, buf + 1, copy_len));
     try_drop(bpf_xdp_store_bytes(xdp, offset - TCP_UDP_HEADER_DIFF, buf + 1, copy_len));
 
@@ -119,7 +119,7 @@ static inline int read_tcp_options(struct xdp_md* xdp, struct tcphdr* tcp, __u32
     return XDP_PASS;
 
   ctx.len = len;
-  bpf_gt0_hack1(len);
+  len = nonzero_len(len);
   try_drop(bpf_xdp_load_bytes(xdp, ip_end + sizeof(*tcp), ctx.buf, len));
   try_drop(bpf_loop(sizeof(ctx.buf), read_tcp_option, &ctx, 0));
   *opt = ctx.opt;

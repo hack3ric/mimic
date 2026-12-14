@@ -80,7 +80,7 @@ int store_packet(struct __sk_buff* skb, __u32 pkt_off, struct conn_tuple* key, i
       // otherwise folds them into a range check Linux 6.1 cannot propagate.
       barrier_var(copy_len);
       if (copy_len < SEGMENT_SIZE) {
-        bpf_gt0_hack2(copy_len);
+        copy_len = nonzero_len(copy_len);
         packet = bpf_dynptr_data(&ptr, sizeof(*item) + offset, SEGMENT_SIZE);
         if (!packet) cleanup(TC_ACT_SHOT);
         if (bpf_skb_load_bytes(skb, pkt_off + offset, packet, copy_len) < 0) cleanup(TC_ACT_SHOT);
