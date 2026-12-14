@@ -177,6 +177,54 @@ static void test_packet_allocations(void) {
   assert(allocations == 0);
 }
 
+static void test_packet_limits(size_t len) {
+  static const char data[MAX_PACKET_SIZE] = {};
+  assert(len < sizeof(data));
+  size_t per_conn = min(PACKET_BUF_MAX_PACKETS, PACKET_BUF_MAX_BYTES / len);
+  size_t total = min(PACKET_BUF_TOTAL_PACKETS, PACKET_BUF_TOTAL_BYTES / len);
+  struct packet_buf* bufs[(total + per_conn - 1) / per_conn];
+  struct conn_tuple key = {};
+
+  for (size_t i = 0; i < sizeof_array(bufs); i++) {
+    key.local_port = i + 2;
+    struct packet_buf* buf = bufs[i] = packet_buf_new(&key);
+    assert(buf);
+    size_t count = min(per_conn, total - i * per_conn);
+    for (size_t j = 0; j < count; j++) {
+      // With one datagram's worth of space left, reject a one-byte overrun
+      // and then accept an exact fit.
+      if (buf->size + len == PACKET_BUF_MAX_BYTES)
+        assert(packet_buf_push(buf, data, len + 1, false) == -ENOBUFS);
+      assert(packet_buf_push(buf, data, len, false) == 0);
+    }
+
+    // Reject before allocation and keep the existing queue intact.
+    struct queue_node* head = buf->queue.head;
+    fail_after = 0;
+    assert(packet_buf_push(buf, packet, sizeof(packet), false) == -ENOBUFS);
+    assert(fail_after == 0 && buf->queue.head == head);
+    fail_after = -1;
+    assert(buf->queue.len == count && buf->size == count * len);
+  }
+
+  // The process limit must also reject the first packet of another handshake.
+  key.local_port = 1;
+  present[0] = true;
+  map_conns[0] = (struct connection){.state = CONN_SYN_SENT};
+  size_t before = allocations;
+  fail_after = 0;
+  assert(store_packet(NULL, 0, &key, packet, sizeof(packet), false) == -ENOBUFS);
+  assert(fail_after == 0 && !map_conns[0].pktbuf && allocations == before);
+  fail_after = -1;
+  packet_buf_drain(bufs[0]);
+  assert(store_packet(NULL, 0, &key, data, len, false) == 0);
+  packet_buf_free((struct packet_buf*)(uintptr_t)map_conns[0].pktbuf);
+  map_conns[0].pktbuf = 0;
+  present[0] = false;
+  for (size_t i = 0; i < sizeof_array(bufs); i++) packet_buf_free(bufs[i]);
+  assert(allocations == 0);
+}
+
 static void test_store_packet(void) {
   struct conn_tuple key = {.local_port = 1};
   present[0] = true;
@@ -339,6 +387,8 @@ int main(void) {
   test_timer_deadlines();
   test_ring_buffer_events();
   test_retire_unmatched();
+  test_packet_limits(sizeof(packet));  // Packet count limits
+  test_packet_limits(8192);            // Byte limits
   puts("memory and connection maintenance tests passed");
   return 0;
 }

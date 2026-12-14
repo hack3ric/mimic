@@ -92,7 +92,12 @@ struct queue_node* queue_pop(struct queue* q);
 void queue_node_free(struct queue_node* node);
 void queue_free(struct queue* q);
 
-// TODO: limit stored packet count/size
+// Bound both UDP data and the allocation overhead of many small datagrams.
+#define PACKET_BUF_MAX_PACKETS 256u
+#define PACKET_BUF_MAX_BYTES (256u * 1024)
+#define PACKET_BUF_TOTAL_PACKETS 16384u
+#define PACKET_BUF_TOTAL_BYTES (16u * 1024 * 1024)
+
 struct packet_buf {
   struct conn_tuple conn;
   struct queue queue;
@@ -104,6 +109,7 @@ struct packet {
   size_t len;
 };
 
+bool packet_buf_budget_available(size_t len);
 struct packet_buf* packet_buf_new(struct conn_tuple* conn);
 int packet_buf_push(struct packet_buf* buf, const char* data, size_t len, bool l4_csum_partial);
 int packet_buf_consume(struct packet_buf* buf, bool* consumed);

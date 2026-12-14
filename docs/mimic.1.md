@@ -96,6 +96,8 @@ Handshake parameters `interval:retry` specifies:
 
 In passive mode, Mimic waits `(retry + 1) × 2` seconds for the final ACK, using the default interval of 2 seconds. With `handshake=0:3`, Mimic resets an incomplete handshake on the first timer sweep after 8 seconds of inactivity.
 
+During a handshake, Mimic queues up to 256 outgoing UDP datagrams or 256 KiB per connection, whichever comes first. Across all connections, each Mimic process queues up to 16,384 datagrams or 16 MiB. Byte counts include UDP headers. Mimic drops new datagrams that would exceed any limit and keeps the queued datagrams in order.
+
 Keepalive parameters `time:interval:retry:stale` specifies:
 
 * `time`: Duration between last peer activity (i.e. receiving packets) and sending keepalive. Defaults to 180 (3 minutes). `time` of 0 turns off keepalive mechanism. If underlying UDP protocol implements keepalive (e.g. tunnel protocols like WireGuard), it is advised to set this value higher than the protocol's keepalive time.

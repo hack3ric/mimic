@@ -75,7 +75,20 @@ static inline void packet_free(struct packet* p) {
   free(p);
 }
 
-static inline void _packet_free_void(void* p) { packet_free(p); }
+// The event loop owns all queues, including buffers awaiting a release event.
+static size_t buffered_packets, buffered_bytes;
+
+bool packet_buf_budget_available(size_t len) {
+  return buffered_packets < PACKET_BUF_TOTAL_PACKETS &&
+         len <= PACKET_BUF_TOTAL_BYTES - buffered_bytes;
+}
+
+static void queued_packet_free(void* data) {
+  struct packet* pkt = data;
+  buffered_packets--;
+  buffered_bytes -= pkt->len;
+  packet_free(pkt);
+}
 
 struct packet_buf* packet_buf_new(struct conn_tuple* conn) {
   struct packet_buf* result = calloc(1, sizeof(*result));
@@ -85,13 +98,19 @@ struct packet_buf* packet_buf_new(struct conn_tuple* conn) {
 }
 
 int packet_buf_push(struct packet_buf* buf, const char* data, size_t len, bool l4_csum_partial) {
+  if (buf->queue.len >= PACKET_BUF_MAX_PACKETS || len > PACKET_BUF_MAX_BYTES - buf->size ||
+      !packet_buf_budget_available(len))
+    return -ENOBUFS;
+
   struct packet* pkt = try_p(packet_new(data, len, l4_csum_partial));
-  int ret = queue_push(&buf->queue, pkt, _packet_free_void);
+  int ret = queue_push(&buf->queue, pkt, queued_packet_free);
   if (ret < 0) {
     packet_free(pkt);
     return ret;
   }
   buf->size += len;
+  buffered_packets++;
+  buffered_bytes += len;
   return 0;
 }
 

@@ -256,6 +256,8 @@ static int store_packet(struct bpf_map* conns, int update_fd, struct conn_tuple*
   if (conn.pktbuf)
     return packet_buf_push((struct packet_buf*)(uintptr_t)conn.pktbuf, data, len, l4_csum_partial);
 
+  // Avoid allocating even an empty queue while the process budget is exhausted.
+  if (!packet_buf_budget_available(len)) return -ENOBUFS;
   new_buf = try2_p(packet_buf_new(conn_key));
   try2(packet_buf_push(new_buf, data, len, l4_csum_partial));
   if (!try2(update_conn(update_fd, conn_key, &conn, CONN_SET_PKTBUF, (__u64)(uintptr_t)new_buf)))
@@ -356,6 +358,10 @@ static int handle_rb_event(void* data_ctx, void* data, size_t data_sz) {
       if (item->store_packet.len > data_sz - sizeof(*item)) break;
       ret = store_packet(ctx->conns, ctx->update_fd, conn, (char*)(item + 1),
                          item->store_packet.len, item->store_packet.l4_csum_partial);
+      if (ret == -ENOBUFS) {
+        log_conn(LOG_DEBUG, conn, _("handshake buffer full, dropping packet"));
+        return 0;
+      }
       break;
     case RB_ITEM_CONSUME_PKTBUF:
       name = N_("consuming packet buffer");
