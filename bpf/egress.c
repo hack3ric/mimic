@@ -62,6 +62,29 @@ static inline void update_tcp_header(struct tcphdr* tcp, __u16 tcp_payload_len, 
   tcp->urg_ptr = 0;
 }
 
+static inline int set_ipv4_tcp_checksum(struct __sk_buff* skb, __u32 ip_end, __u16 tcp_len,
+                                        struct tcphdr* tcp, const struct conn_tuple* key) {
+  // Older kernels require small, four-byte-aligned lengths for bpf_csum_diff.
+  __be32 buf[SEGMENT_SIZE / sizeof(__be32)];
+  __be32 sum = 0;
+  __u32 off = 0;
+  for (; off + sizeof(buf) <= tcp_len; off += sizeof(buf)) {
+    try_shot(bpf_skb_load_bytes(skb, ip_end + off, buf, sizeof(buf)));
+    sum = bpf_csum_diff(NULL, 0, buf, sizeof(buf), sum);
+  }
+  __u32 tail = tcp_len % sizeof(buf);
+  if (tail) {
+    __builtin_memset(buf, 0, sizeof(buf));
+    try_shot(bpf_skb_load_bytes(skb, ip_end + off, buf, tail));
+    sum = bpf_csum_diff(NULL, 0, buf, sizeof(buf), sum);
+  }
+
+  __u32 pseudo =
+    u32_fold(ntohl(key->local.s6_addr32[3])) + u32_fold(ntohl(key->remote.s6_addr32[3]));
+  tcp->check = htons(csum_fold(pseudo + IPPROTO_TCP + tcp_len + u32_fold(ntohl(sum))));
+  return TC_ACT_OK;
+}
+
 SEC("tc")
 int egress_handler(struct __sk_buff* skb) {
   struct iphdr* ipv4 = NULL;
@@ -227,7 +250,10 @@ int egress_handler(struct __sk_buff* skb) {
   bpf_spin_unlock(&conn->lock);
 
   size_t reserve_len = TCP_UDP_HEADER_DIFF + padding;
+  bool full_checksum = false;
   if (ipv4) {
+    // A zero IPv4 UDP checksum disables checksumming unless it is an offload seed.
+    if (unlikely(!old_udp_csum)) full_checksum = mimic_skb_ip_summed(skb) != CHECKSUM_PARTIAL;
     __be16 old_len = ipv4->tot_len;
     __be16 new_len = htons(ntohs(old_len) + reserve_len);
     ipv4->tot_len = new_len;
@@ -251,6 +277,9 @@ int egress_handler(struct __sk_buff* skb) {
   log_tcp(false, &conn_key, tcp, payload_len);
 
   tcp->check = 0;
+  if (unlikely(full_checksum))
+    return set_ipv4_tcp_checksum(skb, ip_end, udp_len + reserve_len, tcp, &conn_key);
+
   csum_diff =
     bpf_csum_diff((__be32*)&old_udp, sizeof(old_udp), (__be32*)tcp, sizeof(*tcp), csum_diff);
   tcp->check = old_udp_csum;

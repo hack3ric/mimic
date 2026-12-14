@@ -94,6 +94,53 @@ static void test_ipv4_fragments(struct mimic_bpf* skel, const struct conn_tuple*
   }
 }
 
+static void test_ipv4_disabled_checksum(struct mimic_bpf* skel, const struct conn_tuple* key) {
+  struct {
+    struct ethhdr eth;
+    struct iphdr ip;
+    struct udphdr udp;
+    __u8 data[1025];
+  } __attribute__((packed)) pkt = {
+    .eth.h_proto = htons(ETH_P_IP),
+    .ip = {.version = 4,
+           .ihl = 5,
+           .protocol = IPPROTO_UDP,
+           .saddr = key->local.s6_addr32[3],
+           .daddr = key->remote.s6_addr32[3]},
+    .udp = {.source = htons(key->local_port), .dest = htons(key->remote_port), .check = 0},
+  };
+  for (size_t i = 0; i < sizeof(pkt.data); i++) pkt.data[i] = i + 1;
+
+  int fd = bpf_map__fd(skel->maps.mimic_conns);
+  struct connection conn = conn_init(&DEFAULT_SETTINGS, 0);
+  conn.state = CONN_ESTABLISHED;
+  conn.peer_window = DEFAULT_WINDOW;
+  // Keep the TCP segment aligned for calc_csum.
+  struct {
+    __u8 headers[offsetof(typeof(pkt), udp)];
+    __u16 segment[(sizeof(struct tcphdr) + sizeof(pkt.data) + MAX_PADDING_LEN + 1) / 2];
+  } output;
+  size_t ip_end = sizeof(output.headers);
+  __u32 addrs = u32_fold(ntohl(pkt.ip.saddr)) + u32_fold(ntohl(pkt.ip.daddr));
+  const struct {
+    size_t payload_len, padding;
+  } cases[] = {{0, 0}, {2, 7}, {44, 0}, {sizeof(pkt.data), 0}};
+  for (size_t i = 0; i < sizeof_array(cases); i++) {
+    conn.settings.padding = cases[i].padding;
+    assert(bpf_map_update_elem(fd, key, &conn, BPF_ANY) == 0);
+    size_t udp_len = sizeof(pkt.udp) + cases[i].payload_len;
+    size_t tcp_len = sizeof(struct tcphdr) + cases[i].payload_len + cases[i].padding;
+    pkt.ip.tot_len = htons(sizeof(pkt.ip) + udp_len);
+    pkt.udp.len = htons(udp_len);
+    LIBBPF_OPTS(bpf_test_run_opts, opts, .data_in = &pkt, .data_size_in = ip_end + udp_len,
+                .data_out = &output, .data_size_out = sizeof(output));
+    assert(bpf_prog_test_run_opts(bpf_program__fd(skel->progs.egress_handler), &opts) == 0);
+    assert(opts.retval == TC_ACT_OK && opts.data_size_out == ip_end + tcp_len);
+    assert(output.headers[offsetof(typeof(pkt), ip.protocol)] == IPPROTO_TCP);
+    assert(csum_fold(addrs + IPPROTO_TCP + tcp_len + calc_csum(output.segment, tcp_len)) == 0);
+  }
+}
+
 static void test_ipv6_extensions(struct mimic_bpf* skel, int whitelist_fd, size_t payload_len,
                                  __s16 padding, bool probe) {
   struct conn_tuple key = {.local_port = 12001, .remote_port = 12002};
@@ -253,6 +300,8 @@ int main(void) {
   test_ipv4_fragments(skel, &key, false);
   test_ipv4_fragments(skel, &key, true);
   puts("BPF IPv4 fragment tests passed");
+  test_ipv4_disabled_checksum(skel, &key);
+  puts("BPF IPv4 disabled UDP checksum tests passed");
   test_ipv6_extensions(skel, whitelist_fd, 16, 0, false);
   test_ipv6_extensions(skel, whitelist_fd, 16, PADDING_RANDOM, true);
   // Odd padding longer than the payload must not affect the restored UDP checksum.
