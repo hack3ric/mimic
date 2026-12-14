@@ -94,7 +94,8 @@ static void test_ipv4_fragments(struct mimic_bpf* skel, const struct conn_tuple*
   }
 }
 
-static void test_ipv6_extensions(struct mimic_bpf* skel, int whitelist_fd, bool probe) {
+static void test_ipv6_extensions(struct mimic_bpf* skel, int whitelist_fd, size_t payload_len,
+                                 __s16 padding, bool probe) {
   struct conn_tuple key = {.local_port = 12001, .remote_port = 12002};
   assert(inet_pton(AF_INET6, "2001:db8::1", &key.local) == 1);
   assert(inet_pton(AF_INET6, "2001:db8::2", &key.remote) == 1);
@@ -128,7 +129,9 @@ static void test_ipv6_extensions(struct mimic_bpf* skel, int whitelist_fd, bool 
     __u8 data[sizeof(input.data) + MAX_PADDING_LEN];
   } __attribute__((packed)) wire;
   size_t ext_len = sizeof(input.hdr.hop) + sizeof(input.hdr.dest);
-  size_t udp_len = sizeof(input.udp) + sizeof(input.data);
+  assert(payload_len <= sizeof(input.data));
+  size_t udp_len = sizeof(input.udp) + payload_len;
+  size_t input_len = sizeof(input.hdr) + udp_len;
   input.hdr.ip.payload_len = htons(ext_len + udp_len);
   input.udp.len = htons(udp_len);
   __u32 addrs =
@@ -143,12 +146,12 @@ static void test_ipv6_extensions(struct mimic_bpf* skel, int whitelist_fd, bool 
   conn.state = CONN_ESTABLISHED;
   conn.seq = 100;
   conn.peer_window = DEFAULT_WINDOW;
-  if (probe) conn.settings.padding = PADDING_RANDOM;
+  conn.settings.padding = padding;
   // The probe consumes sequence 100, changing the padding from one byte to two.
   __u32 data_seq = conn.seq + probe;
-  size_t data_len = sizeof(input.data) + conn_padding(&conn, data_seq, conn.ack_seq);
+  size_t data_len = payload_len + conn_padding(&conn, data_seq, conn.ack_seq);
   size_t tcp_len = sizeof(wire.tcp) + data_len;
-  LIBBPF_OPTS(bpf_test_run_opts, tx, .data_in = &input, .data_size_in = sizeof(input),
+  LIBBPF_OPTS(bpf_test_run_opts, tx, .data_in = &input, .data_size_in = input_len,
               .data_out = &wire, .data_size_out = sizeof(wire));
   struct connection sent;
   if (probe) {
@@ -181,19 +184,19 @@ static void test_ipv6_extensions(struct mimic_bpf* skel, int whitelist_fd, bool 
   LIBBPF_OPTS(bpf_test_run_opts, rx, .data_in = &wire, .data_size_in = tx.data_size_out,
               .data_out = &output, .data_size_out = sizeof(output));
   assert(bpf_prog_test_run_opts(bpf_program__fd(skel->progs.ingress_handler), &rx) == 0);
-  assert(rx.retval == XDP_PASS && rx.data_size_out == sizeof(output));
-  assert(memcmp(&input, &output, sizeof(input)) == 0);
+  assert(rx.retval == XDP_PASS && rx.data_size_out == input_len);
+  assert(memcmp(&input, &output, input_len) == 0);
   assert(bpf_map_lookup_elem_flags(fd, &key, &conn, BPF_F_LOCK) == 0);
   assert(conn.ack_seq == data_seq + data_len);
-  if (probe) return;
+  if (padding) return;
 
   // A fragment with more data to come cannot be translated in isolation.
   input.hdr.ip.nexthdr = IPPROTO_FRAGMENT;
   input.hdr.hop[3] = 1;
   tx.data_size_out = sizeof(wire);
   assert(bpf_prog_test_run_opts(bpf_program__fd(skel->progs.egress_handler), &tx) == 0);
-  assert(tx.retval == TC_ACT_OK && tx.data_size_out == sizeof(input));
-  assert(memcmp(&input, &wire, sizeof(input)) == 0);
+  assert(tx.retval == TC_ACT_OK && tx.data_size_out == input_len);
+  assert(memcmp(&input, &wire, input_len) == 0);
 }
 
 int main(void) {
@@ -250,9 +253,13 @@ int main(void) {
   test_ipv4_fragments(skel, &key, false);
   test_ipv4_fragments(skel, &key, true);
   puts("BPF IPv4 fragment tests passed");
-  test_ipv6_extensions(skel, whitelist_fd, false);
-  test_ipv6_extensions(skel, whitelist_fd, true);
-  puts("BPF IPv6 extension header and window probe padding tests passed");
+  test_ipv6_extensions(skel, whitelist_fd, 16, 0, false);
+  test_ipv6_extensions(skel, whitelist_fd, 16, PADDING_RANDOM, true);
+  // Odd padding longer than the payload must not affect the restored UDP checksum.
+  test_ipv6_extensions(skel, whitelist_fd, 1, 3, false);
+  test_ipv6_extensions(skel, whitelist_fd, 2, 7, false);
+  test_ipv6_extensions(skel, whitelist_fd, 7, 15, false);
+  puts("BPF IPv6 extension header and padding tests passed");
   close(whitelist_fd);
   LIBBPF_OPTS(bpf_test_run_opts, opts, .data_in = &pkt,
               .data_size_in = offsetof(typeof(pkt), options));

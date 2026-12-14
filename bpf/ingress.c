@@ -32,7 +32,8 @@ static inline int restore_data(struct xdp_md* xdp, __u16 offset, __u32 buf_len, 
 
     try_drop(bpf_xdp_load_bytes(xdp, offset, buf, padding_len));
     *csum_diff = bpf_csum_diff((__be32*)buf, round_to_mul(padding_len, 4), NULL, 0, *csum_diff);
-    buf[0] = 0;
+    // The rounded checksum lengths can include bytes beyond a short payload.
+    __builtin_memset(buf, 0, sizeof(buf));
   }
 
   if (likely(copy_len > 0 && copy_len <= MAX_RESERVE_LEN)) {
