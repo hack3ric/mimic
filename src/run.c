@@ -438,7 +438,7 @@ static int do_routine(int conns_fd, int update_fd, const char* ifname, __u64 tst
           } else {
             __u64 reset_secs = time_diff(SECOND, tstamp, conn.reset_tstamp);
             __u32 interval = conn.settings.keepalive.interval;
-            if (reset_secs >= conn.settings.keepalive.retry * interval) {
+            if (reset_secs >= (conn.settings.keepalive.retry + 1) * interval) {
               reset = true;
             } else if (reset_secs != 0 && reset_secs % interval == 0) {
               log_conn(LOG_DEBUG, &key, _("sending keepalive"));

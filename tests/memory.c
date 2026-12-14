@@ -330,6 +330,19 @@ static void test_timer_deadlines(void) {
   assert(do_routine(0, 0, "lo", start + 4 * SECOND) == 0 && sends == 2);
   assert(conn->state == CONN_IDLE);
 
+  // Zero retries still allows a full interval for the first probe's reply.
+  *conn = conn_init(&DEFAULT_SETTINGS, start);
+  conn->state = CONN_ESTABLISHED;
+  conn->settings.keepalive = (struct filter_keepalive){.time = 2, .interval = 10, .retry = 0};
+  sends = 0;
+  assert(do_routine(0, 0, "lo", start + 2 * SECOND) == 0 && sends == 1);
+  assert(do_routine(0, 0, "lo", start + 3 * SECOND) == 0 && sends == 1);
+  assert(do_routine(0, 0, "lo", start + 12 * SECOND - 1) == 0 && sends == 1);
+  assert(conn->state == CONN_ESTABLISHED);
+  assert(do_routine(0, 0, "lo", start + 12 * SECOND) == 0 && sends == 2);
+  assert(conn->state == CONN_IDLE);
+
+  // Probe at two seconds, retry at four and six, then reset at eight.
   *conn = conn_init(&DEFAULT_SETTINGS, start);
   conn->state = CONN_ESTABLISHED;
   conn->settings.keepalive = (struct filter_keepalive){.time = 2, .interval = 2, .retry = 2};
@@ -341,6 +354,9 @@ static void test_timer_deadlines(void) {
   assert(do_routine(0, 0, "lo", start + 5 * SECOND) == 0 && sends == 2);
   assert(conn->state == CONN_ESTABLISHED);
   assert(do_routine(0, 0, "lo", start + 6 * SECOND) == 0 && sends == 3);
+  assert(do_routine(0, 0, "lo", start + 8 * SECOND - 1) == 0 && sends == 3);
+  assert(conn->state == CONN_ESTABLISHED);
+  assert(do_routine(0, 0, "lo", start + 8 * SECOND) == 0 && sends == 4);
   assert(conn->state == CONN_IDLE);
   present[0] = false;
 }
