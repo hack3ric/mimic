@@ -141,8 +141,8 @@ int egress_handler(struct __sk_buff* skb) {
     if (conn->peer_window < DEFAULT_WINDOW / 2) {
       // Peer window (lower bound) reaches threshold, sending window probe every 10ms.
       // In extreme cases, drop packets before the window complete fills up.
-      bool critical = conn->peer_window < payload_len + padding;
       if (time_diff(MILISECOND, tstamp, conn->wprobe_tstamp) >= 10) {
+        bool critical = conn->peer_window < payload_len + padding;
         __be32 flags = TCP_FLAG_ACK | TCP_GARBAGE_BYTE | conn_max_window(conn);
         seq = conn->seq;
         ack_seq = conn->ack_seq;
@@ -161,7 +161,10 @@ int egress_handler(struct __sk_buff* skb) {
           bpf_spin_unlock(&conn->lock);
           return TC_ACT_SHOT;
         }
-      } else if (critical) {
+        // The probe advanced seq, and ack_seq may have changed while unlocked.
+        padding = conn_padding(conn, conn->seq, conn->ack_seq);
+      }
+      if (conn->peer_window < payload_len + padding) {
         bpf_spin_unlock(&conn->lock);
         return TC_ACT_STOLEN;
       }

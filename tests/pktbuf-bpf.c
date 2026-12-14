@@ -37,7 +37,7 @@ static int handle_event(void* ctx, void* data, size_t len) {
   return 0;
 }
 
-static void test_ipv6_extensions(struct mimic_bpf* skel, int whitelist_fd) {
+static void test_ipv6_extensions(struct mimic_bpf* skel, int whitelist_fd, bool probe) {
   struct conn_tuple key = {.local_port = 12001, .remote_port = 12002};
   assert(inet_pton(AF_INET6, "2001:db8::1", &key.local) == 1);
   assert(inet_pton(AF_INET6, "2001:db8::2", &key.remote) == 1);
@@ -68,11 +68,10 @@ static void test_ipv6_extensions(struct mimic_bpf* skel, int whitelist_fd) {
   struct {
     struct headers hdr;
     struct tcphdr tcp;
-    __u8 data[sizeof(input.data)];
+    __u8 data[sizeof(input.data) + MAX_PADDING_LEN];
   } __attribute__((packed)) wire;
   size_t ext_len = sizeof(input.hdr.hop) + sizeof(input.hdr.dest);
   size_t udp_len = sizeof(input.udp) + sizeof(input.data);
-  size_t tcp_len = sizeof(wire.tcp) + sizeof(wire.data);
   input.hdr.ip.payload_len = htons(ext_len + udp_len);
   input.udp.len = htons(udp_len);
   __u32 addrs =
@@ -87,11 +86,32 @@ static void test_ipv6_extensions(struct mimic_bpf* skel, int whitelist_fd) {
   conn.state = CONN_ESTABLISHED;
   conn.seq = 100;
   conn.peer_window = DEFAULT_WINDOW;
-  assert(bpf_map_update_elem(fd, &key, &conn, BPF_ANY) == 0);
+  if (probe) conn.settings.padding = PADDING_RANDOM;
+  // The probe consumes sequence 100, changing the padding from one byte to two.
+  __u32 data_seq = conn.seq + probe;
+  size_t data_len = sizeof(input.data) + conn_padding(&conn, data_seq, conn.ack_seq);
+  size_t tcp_len = sizeof(wire.tcp) + data_len;
   LIBBPF_OPTS(bpf_test_run_opts, tx, .data_in = &input, .data_size_in = sizeof(input),
               .data_out = &wire, .data_size_out = sizeof(wire));
+  struct connection sent;
+  if (probe) {
+    // A window that fit before the probe must not underflow after padding grows.
+    conn.peer_window = data_len - 1;
+    assert(bpf_map_update_elem(fd, &key, &conn, BPF_ANY) == 0);
+    assert(bpf_prog_test_run_opts(bpf_program__fd(skel->progs.egress_handler), &tx) == 0);
+    assert(tx.retval == TC_ACT_STOLEN);
+    assert(bpf_map_lookup_elem_flags(fd, &key, &sent, BPF_F_LOCK) == 0);
+    assert(sent.seq == data_seq && sent.peer_window == conn.peer_window);
+    conn.peer_window = INIT_WINDOW;
+    tx.data_size_out = sizeof(wire);
+  }
+
+  assert(bpf_map_update_elem(fd, &key, &conn, BPF_ANY) == 0);
   assert(bpf_prog_test_run_opts(bpf_program__fd(skel->progs.egress_handler), &tx) == 0);
-  assert(tx.retval == TC_ACT_OK && tx.data_size_out == sizeof(wire));
+  assert(tx.retval == TC_ACT_OK && tx.data_size_out == sizeof(wire.hdr) + tcp_len);
+  assert(ntohl(wire.tcp.seq) == data_seq);
+  assert(bpf_map_lookup_elem_flags(fd, &key, &sent, BPF_F_LOCK) == 0);
+  assert(sent.seq == data_seq + data_len && sent.peer_window == conn.peer_window - data_len);
   assert(wire.hdr.ip.nexthdr == IPPROTO_HOPOPTS && wire.hdr.hop[0] == IPPROTO_DSTOPTS);
   assert(wire.hdr.dest[0] == IPPROTO_TCP && ntohs(wire.hdr.ip.payload_len) == ext_len + tcp_len);
   memcpy(segment, (__u8*)&wire + sizeof(wire.hdr), tcp_len);
@@ -101,13 +121,14 @@ static void test_ipv6_extensions(struct mimic_bpf* skel, int whitelist_fd) {
   swap(key.local, key.remote);
   swap(key.local_port, key.remote_port);
   assert(bpf_map_update_elem(fd, &key, &conn, BPF_ANY) == 0);
-  LIBBPF_OPTS(bpf_test_run_opts, rx, .data_in = &wire, .data_size_in = sizeof(wire),
+  LIBBPF_OPTS(bpf_test_run_opts, rx, .data_in = &wire, .data_size_in = tx.data_size_out,
               .data_out = &output, .data_size_out = sizeof(output));
   assert(bpf_prog_test_run_opts(bpf_program__fd(skel->progs.ingress_handler), &rx) == 0);
   assert(rx.retval == XDP_PASS && rx.data_size_out == sizeof(output));
   assert(memcmp(&input, &output, sizeof(input)) == 0);
   assert(bpf_map_lookup_elem_flags(fd, &key, &conn, BPF_F_LOCK) == 0);
-  assert(conn.ack_seq == 100 + sizeof(input.data));
+  assert(conn.ack_seq == data_seq + data_len);
+  if (probe) return;
 
   // A fragment with more data to come cannot be translated in isolation.
   input.hdr.ip.nexthdr = IPPROTO_FRAGMENT;
@@ -169,8 +190,9 @@ int main(void) {
   assert(whitelist_fd >= 0);
   assert(bpf_map_update_elem(whitelist_fd, &f, &info, BPF_ANY) == 0);
   assert(whitelist_activate(bpf_map__fd(skel->maps.mimic_filters), whitelist_fd) == 0);
-  test_ipv6_extensions(skel, whitelist_fd);
-  puts("BPF IPv6 extension header tests passed");
+  test_ipv6_extensions(skel, whitelist_fd, false);
+  test_ipv6_extensions(skel, whitelist_fd, true);
+  puts("BPF IPv6 extension header and window probe padding tests passed");
   close(whitelist_fd);
   LIBBPF_OPTS(bpf_test_run_opts, opts, .data_in = &pkt,
               .data_size_in = offsetof(typeof(pkt), options));
