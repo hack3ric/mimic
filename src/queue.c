@@ -140,14 +140,14 @@ int packet_buf_consume(struct packet_buf* buf, bool* consumed) {
   struct queue_node* pn;
   while ((pn = queue_pop(&buf->queue))) {
     struct packet* p = pn->data;
-    ret = ret ?: sendto(sk, p->data, p->len, 0, (struct sockaddr*)&daddr, sizeof(daddr));
-    if (ret > 0) ret = 0;
+    if (sendto(sk, p->data, p->len, 0, (struct sockaddr*)&daddr, sizeof(daddr)) < 0)
+      ret = -errno;
     queue_node_free(pn);
   }
 
   *consumed = true;
   free(buf);
-  return ret < 0 ? -errno : 0;
+  return ret;
 }
 
 void packet_buf_drain(struct packet_buf* buf) {
