@@ -20,6 +20,7 @@ check_filters() {
   local filters
   filters=$("${mimic[@]}" show mf0 -p) || return 1
   [[ "$filters" == *"local=192.0.2.1:1234"*"padding=5"* ]] || return 1
+  [[ "$filters" != *"local=192.0.2.3:1234"* ]] || return 1
   if [ "$1" = added ]; then
     [[ "$filters" == *"local=192.0.2.2:1234"* ]]
   else
@@ -33,12 +34,13 @@ check_filters() {
   [[ "$output" == *"failed to add filter"* ]]
 }
 
-@test "wildcards track interface addresses and preserve explicit filters" {
+@test "wildcards track local addresses, exclude peers and preserve explicit filters" {
+  ip -n "$ns" addr add 192.0.2.2 peer 192.0.2.3 dev mf0
   "${mimic[@]}" run mf0 -xskb -flocal=0.0.0.0:1234 -flocal=192.0.2.1:1234,padding=5 &
   pid=$!
-  wait_for 20 check_filters absent
-  ip -n "$ns" addr add 192.0.2.2/24 dev mf0
-  wait_for 5 check_filters added
+  wait_for 20 check_filters added
   ip -n "$ns" addr flush dev mf0
   wait_for 5 check_filters absent
+  ip -n "$ns" addr add 192.0.2.2 peer 192.0.2.3 dev mf0
+  wait_for 5 check_filters added
 }

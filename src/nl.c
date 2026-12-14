@@ -66,6 +66,28 @@ cleanup:
   return retcode;
 }
 
+static bool rtnl_local_addr(const struct nlmsghdr* nlh, unsigned int ifindex, struct in6_addr* ip) {
+  if (nlh->nlmsg_len < NLMSG_LENGTH(sizeof(struct ifaddrmsg))) return false;
+  const struct ifaddrmsg* ifa = NLMSG_DATA(nlh);
+  if (ifa->ifa_index != ifindex || (ifa->ifa_family != AF_INET && ifa->ifa_family != AF_INET6))
+    return false;
+
+  // IFA_ADDRESS is the peer on point-to-point links. Use it only when IFA_LOCAL is absent.
+  struct rtattr* addr = NULL;
+  int len = IFA_PAYLOAD(nlh);
+  for (struct rtattr* rta = IFA_RTA(ifa); RTA_OK(rta, len); rta = RTA_NEXT(rta, len)) {
+    if (rta->rta_type == IFA_LOCAL) {
+      addr = rta;
+      break;
+    }
+    if (rta->rta_type == IFA_ADDRESS) addr = rta;
+  }
+  size_t size = ifa->ifa_family == AF_INET ? sizeof(struct in_addr) : sizeof(struct in6_addr);
+  if (!addr || RTA_PAYLOAD(addr) != size) return false;
+  *ip = ip_from_buf(ifa->ifa_family, RTA_DATA(addr));
+  return !ip_is_wildcard(ip);
+}
+
 int rtnl_get_addrs(unsigned int ifindex, struct ip_delta_list** ips) {
   int retcode = 0;
   int sock raii(closep) = try_e(socket(AF_NETLINK, SOCK_RAW, NETLINK_ROUTE),
@@ -108,23 +130,15 @@ int rtnl_get_addrs(unsigned int ifindex, struct ip_delta_list** ips) {
         cleanup(-abs(e->error), _("received netlink error: %s"), strerror(abs(e->error)));
       }
 
-      struct ifaddrmsg* ifa = NLMSG_DATA(nlh);
-      if (ifa->ifa_index != ifindex) continue;
-      int rtl = IFA_PAYLOAD(nlh);
-      for (struct rtattr* rta = IFA_RTA(ifa); RTA_OK(rta, rtl); rta = RTA_NEXT(rta, rtl)) {
-        if (rta->rta_type == IFA_ADDRESS || rta->rta_type == IFA_LOCAL) {
-          struct in6_addr ip = ip_from_buf(ifa->ifa_family, RTA_DATA(rta));
-          if (ips) try2(ip_delta_list_add(ips, false, ip));
-          if (log_enabled(LOG_DEBUG)) {
-            char ip_buf[INET6_ADDRSTRLEN];
-            ip_fmt(&ip, ip_buf);
-            if (ifa->ifa_family == AF_INET) {
-              log_debug("interface IPv4 address: %s/%d", ip_buf, ifa->ifa_prefixlen);
-            } else if (ifa->ifa_family == AF_INET6) {
-              log_debug("interface IPv6 address: %s/%d", ip_buf, ifa->ifa_prefixlen);
-            }
-          }
-        }
+      struct in6_addr ip;
+      if (nlh->nlmsg_type != RTM_NEWADDR || !rtnl_local_addr(nlh, ifindex, &ip)) continue;
+      if (ips) try2(ip_delta_list_add(ips, false, ip));
+      if (log_enabled(LOG_DEBUG)) {
+        const struct ifaddrmsg* ifa = NLMSG_DATA(nlh);
+        char ip_buf[INET6_ADDRSTRLEN];
+        ip_fmt(&ip, ip_buf);
+        log_debug("interface IPv%d address: %s/%d", ifa->ifa_family == AF_INET ? 4 : 6, ip_buf,
+                  ifa->ifa_prefixlen);
       }
     }
   }
@@ -134,7 +148,6 @@ cleanup:
   return retcode;
 }
 
-// TODO: return linked list
 int rtnl_recv_addr_change(int sock, unsigned int ifindex, struct ip_delta_list** ips) {
   int retcode = 0;
   char buf[8192];
@@ -148,27 +161,12 @@ int rtnl_recv_addr_change(int sock, unsigned int ifindex, struct ip_delta_list**
       cleanup(-abs(e->error), _("received netlink error: %s"), strerror(abs(e->error)));
     }
     if (nlh->nlmsg_type == RTM_NEWADDR || nlh->nlmsg_type == RTM_DELADDR) {
-      struct ifaddrmsg* ifa = NLMSG_DATA(nlh);
-      if (ifa->ifa_index != ifindex) continue;
-      int rtl = IFA_PAYLOAD(nlh);
-
-      struct in6_addr ifa_local_ip = {}, ifa_address_ip = {};
-      for (struct rtattr* rta = IFA_RTA(ifa); RTA_OK(rta, rtl); rta = RTA_NEXT(rta, rtl)) {
-        switch (rta->rta_type) {
-          case IFA_LOCAL: ifa_local_ip = ip_from_buf(ifa->ifa_family, RTA_DATA(rta)); break;
-          case IFA_ADDRESS: ifa_address_ip = ip_from_buf(ifa->ifa_family, RTA_DATA(rta)); break;
-          default: break;
-        }
-      }
-
-      // netlink should not return wildcard address
-      if (ip_is_wildcard(&ifa_local_ip) && ip_is_wildcard(&ifa_address_ip)) continue;
-      struct in6_addr* ip = ip_is_wildcard(&ifa_local_ip) ? &ifa_address_ip : &ifa_local_ip;
-
-      if (ips) try2(ip_delta_list_add(ips, nlh->nlmsg_type == RTM_DELADDR, *ip));
+      struct in6_addr ip;
+      if (!rtnl_local_addr(nlh, ifindex, &ip)) continue;
+      if (ips) try2(ip_delta_list_add(ips, nlh->nlmsg_type == RTM_DELADDR, ip));
       if (log_enabled(LOG_DEBUG)) {
         char ip_buf[INET6_ADDRSTRLEN];
-        ip_fmt(ip, ip_buf);
+        ip_fmt(&ip, ip_buf);
         if (nlh->nlmsg_type == RTM_NEWADDR)
           log_debug("interface has new IP address %s", ip_buf);
         else
