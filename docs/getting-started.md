@@ -12,6 +12,8 @@ OpenWrt support is on the way, though one might need to build the entire image; 
 
 Deploying Mimic does not require changing much of your existing configuration, as it directly interacts with packets in their ingress and egress paths, acting as a transparent overlay. You can keep the same IP and port number of the UDP sockets at both ends, and just need to make sure the binding network interface and filters are set up correctly.
 
+If traffic stalls inside a UDP tunnel such as VXLAN, Geneve, FOU, or GUE, try [disabling TX checksum offload on the tunnel device](checksum-hacks.md#udp-tunnel-encapsulation) at both ends.
+
 ### Systemd
 
 Mimic ships systemd service in distro packages. It takes care of a lot of things such as loading [kernel module](#kernel-module) and running Mimic as a service.

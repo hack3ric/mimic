@@ -2,11 +2,9 @@
 
 The Linux kernel comes with support to [*checksum offload*](https://www.kernel.org/doc/html/v6.12/networking/checksum-offloads.html), which leaves calculations of [RFC 1071](https://datatracker.ietf.org/doc/html/rfc1071) checksum in TCP, UDP and more (and also CRC for SCTP) to the NIC if possible, reducing CPU usage. This is done using three fields inside [`struct sk_buff`](https://github.com/torvalds/linux/blob/b86545e02e8c22fb89218f29d381fa8e8b91d815/include/linux/skbuff.h#L867):
 
-- `ip_summed`, if set to `CSUM_PARTIAL`, will make the `skb` do the offloading;
+- `ip_summed`, if set to `CHECKSUM_PARTIAL`, will make the `skb` do the offloading;
 - `csum_start` points to the start of the L4 packet to be summed; and
 - `csum_offset` points to the 16-bit checksum field where it should be written.
-
-(Encapsulations, as well as RX checksum offload are not discussed here for the sake of simplicity. We only focus on TX checksum offload.)
 
 This leaves us a problem: when Mimic transforms a UDP packet to fake TCP one, `csum_start` and `csum_offset` cannot be changed in eBPF alone; there is simply no such methods of doing that. This will make the NIC (or whatever that finishes the checksum) put the checksum in the wrong place and makes the packet malformed.
 
@@ -28,7 +26,32 @@ When the two conditions below both matches, checksum hack is not necessary.
 
 2. UDP socket in userspace.
 
-    Kernel `udptunnel{4,6}`, used by many in-kernel tunnels such as [WireGuard](https://www.wireguard.com/), and encapsulation protocols like [FOU](https://www.man7.org/linux/man-pages/man8/ip-fou.8.html) and [GENEVE](https://github.com/torvalds/linux/blob/master/drivers/net/geneve.c), is always `CSUM_PARTIAL` (see [udp4](https://github.com/torvalds/linux/blob/b86545e02e8c22fb89218f29d381fa8e8b91d815/net/ipv4/udp.c#L1041) and [udp6](https://github.com/torvalds/linux/blob/b86545e02e8c22fb89218f29d381fa8e8b91d815/net/ipv6/ip6_checksum.c#L115)). Userspace implementations are not affected, like [wireguard-go](https://git.zx2c4.com/wireguard-go), [OpenVPN](https://openvpn.net/) and [Hysteria](https://hysteria.network/). (However, since Hysteria uses (modified) QUIC, it is sometimes better to keep it as-is than using Mimic or other fake TCP solutions and turning it to something unknown to the middleboxes.)
+    In-kernel tunnels such as [WireGuard](https://www.wireguard.com/), [FOU](#udp-tunnel-encapsulation), and [GENEVE](https://github.com/torvalds/linux/blob/master/drivers/net/geneve.c) can send packets with `CHECKSUM_PARTIAL` (see [udp4](https://github.com/torvalds/linux/blob/b86545e02e8c22fb89218f29d381fa8e8b91d815/net/ipv4/udp.c#L1041) and [udp6](https://github.com/torvalds/linux/blob/b86545e02e8c22fb89218f29d381fa8e8b91d815/net/ipv6/ip6_checksum.c#L115)). Userspace implementations are not affected, like [wireguard-go](https://git.zx2c4.com/wireguard-go), [OpenVPN](https://openvpn.net/) and [Hysteria](https://hysteria.network/). (However, since Hysteria uses (modified) QUIC, it is sometimes better to keep it as-is than using Mimic or other fake TCP solutions and turning it to something unknown to the middleboxes.)
+
+## UDP tunnel encapsulation
+
+If keepalives work but traffic inside the tunnel stalls ([#50](https://github.com/hack3ric/mimic/issues/50)), try disabling TX checksum offload on the **tunnel device** at both ends. Otherwise Mimic may mistake the inner checksum for the outer UDP checksum.
+
+For example, if your tunnel device is `vxlan0`, run
+
+```console
+# ethtool -K vxlan0 tx off
+# ethtool -k vxlan0
+```
+
+Check for `tx-checksumming: off`. To make it persistent with systemd, create `/etc/systemd/network/10-vxlan0.link`.
+
+```ini
+[Match]
+OriginalName=vxlan0
+
+[Link]
+TransmitChecksumOffload=no
+```
+
+Run `udevadm control --reload` as root. The setting takes effect next time you create `vxlan0`.
+
+Tested with VXLAN, Geneve, IPIP over FOU/GUE and GRE over FOU/GUE on Linux 6.18 (IPv4).
 
 ## Platform Support
 
