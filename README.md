@@ -53,36 +53,37 @@ The following shows how Mimic works visually:
 
 ## Benchmark
 
-*TODO: to be re-tested*
+Run `benchmark/run.bash --vm` to repeat these tests. The [benchmark guide](benchmark/README.md) covers VM prerequisites, running on two existing Linux hosts and regenerating the tables.
 
 ### Environment
 
-- Host CPU Core i9-13900F, running Arch Linux (2023-11-13)
-- Two VMs running Debian 12 on libvirt QEMU/KVM, with 4 vcores each, using emulated e1000e NIC
-- Test commands: `iperf3 -s` and `iperf3 -c <server IPv4> -t 20`
-- WireGuard tunnels run over IPv4
+- Intel Core i9-13900F host running Arch Linux and QEMU/KVM 11.1.4
+- 2 Debian 13 guests running Linux 6.12.122, each with 4 vCPUs, 2 GiB RAM and an emulated e1000e NIC on a private link
+- Mimic `65699f6` built with Clang 19.1.7, the kfunc checksum module and XDP in skb mode
+- udp2raw 20261129.0 with FakeTCP and `--fix-gro`, Phantun 0.8.1
+- iperf3 3.18
+
+Each table shows medians from five 20-second runs with one IPv4 TCP stream. Throughput is measured at the receiver. CPU columns show total busy cores inside each guest and the average utilization of its busiest core. A value of 1.00 core means the equivalent of one fully occupied vCPU.
 
 ### Speed
 
-| Connection                                           | MTU  | Recv Speed | Send CPU Usage | Recv CPU Usage |
-| ---------------------------------------------------- | ---- | ---------- | -------------- | -------------- |
-| **Direct**                                           | 1500 | 5.28 Gbps  | 4x10%          | 2x100%, 2x1%   |
-| **WireGuard**                                        | 1440 | 2.38 Gbps  | 1x100%, 3x10%  | 1x40%, 3x35%   |
-| **WireGuard + udp2raw**<br>w/ fake TCP + `--fix-gro` | 1342 | 788 Mbps   | 1x100%, 3x10%  | 1x100%, 3x20%  |
-| **WireGuard + Phantun**                              | 1428 | 980 Mbps   | 4x30%          | 4x35%          |
-| **WireGuard + Mimic**                                | 1428 | 2.23 Gbps  | 1x100%, 3x10%  | 1x40%, 3x35%   |
+| Connection | MTU | Recv Mbps | Send cores | Send peak | Recv cores | Recv peak |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Direct | 1500 | 7040.62 | 0.93 | 63.3% | 1.72 | 96.8% |
+| WireGuard | 1440 | 2273.80 | 1.42 | 99.6% | 1.61 | 59.3% |
+| WireGuard + udp2raw | 1342 | 608.78 | 1.28 | 62.6% | 1.50 | 69.5% |
+| WireGuard + Phantun | 1428 | 926.59 | 1.37 | 39.2% | 1.33 | 42.5% |
+| WireGuard + Mimic | 1428 | 2131.87 | 1.54 | 99.5% | 1.49 | 60.8% |
 
-### CPU usage
+### CPU usage at 500 Mbps
 
-`iperf3 -c <server IPv4> -t 20 -b 500M`
-
-| Connection                                           | MTU  | Recv Speed | Send CPU Usage | Recv CPU Usage |
-| ---------------------------------------------------- | ---- | ---------- | -------------- | -------------- |
-| **Direct**                                           | 1500 | 500 Mbps   | 4x<5%          | 4x<5%          |
-| **WireGuard**                                        | 1440 | 500 Mbps   | 1x35%, 4x<5%   | 4x<5%          |
-| **WireGuard + udp2raw**<br>w/ fake TCP + `--fix-gro` | 1342 | 500 Mbps   | 1x50%, 3x25%   | 1x55%, 3x10%   |
-| **WireGuard + Phantun**                              | 1428 | 500 Mbps   | 4x15%          | 4x20%          |
-| **WireGuard + Mimic**                                | 1428 | 500 Mbps   | 1x38%, 4x<5%   | 4x<5%          |
+| Connection | MTU | Recv Mbps | Send cores | Send peak | Recv cores | Recv peak |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Direct | 1500 | 500.01 | 0.26 | 13.6% | 0.34 | 20.4% |
+| WireGuard | 1440 | 500.03 | 0.54 | 33.7% | 0.48 | 17.3% |
+| WireGuard + udp2raw | 1342 | 499.99 | 1.13 | 44.5% | 1.29 | 59.0% |
+| WireGuard + Phantun | 1428 | 499.95 | 0.76 | 23.6% | 0.72 | 24.1% |
+| WireGuard + Mimic | 1428 | 499.99 | 0.54 | 33.2% | 0.48 | 17.3% |
 
 ## License
 

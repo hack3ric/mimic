@@ -62,3 +62,4 @@ Mkfile.old
 /kmod/overlay
 .pc
 compile_commands.json
+/benchmark/config

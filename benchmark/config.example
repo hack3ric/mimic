@@ -1,0 +1,15 @@
+# Copy to benchmark/config. The first six settings only apply to existing hosts.
+client=bench-client
+server=bench-server
+client_ip=192.168.100.1
+server_ip=192.168.100.2
+client_dev=eth1
+server_dev=eth1
+
+duration=20
+repeat=5
+rate=500M
+
+vm_cpus=4
+vm_memory=2G
+vm_nic=e1000e
