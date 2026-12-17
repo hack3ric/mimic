@@ -47,6 +47,9 @@ endif
 
 override_dh_auto_test:
 
+override_dh_compress:
+	dh_compress -X.md
+
 override_dh_dkms:
 	dh_dkms -pmimic-dkms -V$(DEB_VERSION_UPSTREAM)
 

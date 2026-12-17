@@ -4,3 +4,5 @@ out/mimic usr/sbin
 install/eth0.conf etc/mimic
 install/eth0.conf => usr/share/doc/mimic/eth0.conf.example
 docs/getting-started.md usr/share/doc/mimic
+docs/offloads.md usr/share/doc/mimic
+docs/checksum-hacks.md usr/share/doc/mimic

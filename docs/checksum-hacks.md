@@ -18,40 +18,18 @@ Normally with most Linux distros (Debian, Fedora, Arch, etc.), `kfunc` should be
 
 ## When is Checksum Hack Not Necessary?
 
-When the two conditions below both matches, checksum hack is not necessary.
+With a `kprobe` build, you can usually run Mimic without the kernel module when both conditions hold.
 
-1. Driver does not use `csum_offset`, or checksum offload is manually disabled.
+1. The driver ignores `csum_offset`, or you have disabled TX checksum offload on the outgoing interface.
+2. A userspace application sends individual UDP datagrams without [UDP segmentation offload](offloads.md#udp-segmentation-offload).
 
-    You can check if your NIC's driver source code contains `csum_offset` by simple searching either inside Linux kernel source code or out-of-tree somewhere. Realtek and Mediatek's Ethernet driver does not use it, while Intel and many others uses it.
+Check your NIC driver's source for `csum_offset`. Many Intel drivers use it, while some Realtek and MediaTek drivers ignore it.
 
-2. UDP socket in userspace.
-
-    In-kernel tunnels such as [WireGuard](https://www.wireguard.com/), [FOU](#udp-tunnel-encapsulation), and [GENEVE](https://github.com/torvalds/linux/blob/master/drivers/net/geneve.c) can send packets with `CHECKSUM_PARTIAL` (see [udp4](https://github.com/torvalds/linux/blob/b86545e02e8c22fb89218f29d381fa8e8b91d815/net/ipv4/udp.c#L1041) and [udp6](https://github.com/torvalds/linux/blob/b86545e02e8c22fb89218f29d381fa8e8b91d815/net/ipv6/ip6_checksum.c#L115)). Userspace implementations are not affected, like [wireguard-go](https://git.zx2c4.com/wireguard-go), [OpenVPN](https://openvpn.net/) and [Hysteria](https://hysteria.network/). (However, since Hysteria uses (modified) QUIC, it is sometimes better to keep it as-is than using Mimic or other fake TCP solutions and turning it to something unknown to the middleboxes.)
+The default `kfunc` build always requires the module.
 
 ## UDP tunnel encapsulation
 
-If keepalives work but traffic inside the tunnel stalls ([#50](https://github.com/hack3ric/mimic/issues/50)), try disabling TX checksum offload on the **tunnel device** at both ends. Otherwise Mimic may mistake the inner checksum for the outer UDP checksum.
-
-For example, if your tunnel device is `vxlan0`, run
-
-```console
-# ethtool -K vxlan0 tx off
-# ethtool -k vxlan0
-```
-
-Check for `tx-checksumming: off`. To make it persistent with systemd, create `/etc/systemd/network/10-vxlan0.link`.
-
-```ini
-[Match]
-OriginalName=vxlan0
-
-[Link]
-TransmitChecksumOffload=no
-```
-
-Run `udevadm control --reload` as root. The setting takes effect next time you create `vxlan0`.
-
-Tested with VXLAN, Geneve, IPIP over FOU/GUE and GRE over FOU/GUE on Linux 6.18 (IPv4).
+In-kernel tunnels can send packets with `CHECKSUM_PARTIAL` over [IPv4](https://github.com/torvalds/linux/blob/b86545e02e8c22fb89218f29d381fa8e8b91d815/net/ipv4/udp.c#L1041) and [IPv6](https://github.com/torvalds/linux/blob/b86545e02e8c22fb89218f29d381fa8e8b91d815/net/ipv6/ip6_checksum.c#L115). See [Network Offloads](offloads.md#udp-tunnel-encapsulation) for the tunnel device workaround and [why WireGuard still needs the module](offloads.md#in-kernel-wireguard).
 
 ## Platform Support
 
