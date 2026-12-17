@@ -7,6 +7,7 @@
 #include "src/main.c"
 #undef main
 
+static const struct interface loopback = {.name = "lo", .index = 1};
 static int fail_after = -1;
 static size_t allocations;
 
@@ -143,9 +144,9 @@ static void test_retire_unmatched(void) {
   map_conns[1] = (struct connection){.state = CONN_ESTABLISHED};
   present[0] = present[1] = true;
   lookup_error = -EIO;
-  assert(retire_unmatched(0, 0, "lo") == -EIO && present[0] && present[1]);
+  assert(retire_unmatched(0, 0, loopback) == -EIO && present[0] && present[1]);
   lookup_error = 0;
-  assert(retire_unmatched(0, 0, "lo") == 0);
+  assert(retire_unmatched(0, 0, loopback) == 0);
   assert(!present[0] && present[1] && allocations == 0);
   present[1] = false;
 
@@ -288,14 +289,14 @@ static void test_timeout_ownership(void) {
   assert(store_packet(NULL, 0, &key, packet, sizeof(packet), false) == 0);
   struct rb_item pending = {.type = RB_ITEM_CONSUME_PKTBUF, .pktbuf = map_conns[0].pktbuf};
   update_error = -EIO;
-  assert(do_routine(0, 0, "lo", SECOND) == -EIO);
+  assert(do_routine(0, 0, loopback, SECOND) == -EIO);
   assert(map_conns[0].pktbuf == pending.pktbuf && allocations == 4 && sends == 0);
   update_error = 0;
 
   // The ACK transfers ownership to the pending event. The stale timeout
   // must neither free the buffer nor send a reset.
   ack_before_update = true;
-  assert(do_routine(0, 0, "lo", SECOND) == 0);
+  assert(do_routine(0, 0, loopback, SECOND) == 0);
   assert(map_conns[0].state == CONN_ESTABLISHED && !map_conns[0].pktbuf);
   assert(allocations == 4 && sends == 0);
   assert(handle_rb_event(&ctx, &pending, sizeof(pending)) == 0 && allocations == 0);
@@ -303,14 +304,14 @@ static void test_timeout_ownership(void) {
   // An uncontested timeout releases the buffer and resets exactly once.
   map_conns[0].state = CONN_SYN_SENT;
   assert(store_packet(NULL, 0, &key, packet, sizeof(packet), false) == 0);
-  assert(do_routine(0, 0, "lo", SECOND) == 0);
+  assert(do_routine(0, 0, loopback, SECOND) == 0);
   assert(map_conns[0].state == CONN_IDLE && !map_conns[0].pktbuf);
   assert(allocations == 0 && sends == 1);
 
   // Deleting one idle entry must not skip its successor.
   map_conns[1] = (struct connection){.state = CONN_IDLE};
   present[1] = true;
-  assert(do_routine(0, 0, "lo", SECOND) == 0);
+  assert(do_routine(0, 0, loopback, SECOND) == 0);
   assert(!present[0] && !present[1] && sends == 1);
 }
 
@@ -323,11 +324,11 @@ static void test_timer_deadlines(void) {
   *conn = conn_init(&DEFAULT_SETTINGS, start);
   conn->state = CONN_SYN_SENT;
   conn->settings.handshake = (struct filter_handshake){.interval = 2, .retry = 1};
-  assert(do_routine(0, 0, "lo", start + SECOND) == 0 && sends == 0);
-  assert(do_routine(0, 0, "lo", start + 2 * SECOND) == 0 && sends == 1);
-  assert(do_routine(0, 0, "lo", start + 3 * SECOND) == 0 && sends == 1);
+  assert(do_routine(0, 0, loopback, start + SECOND) == 0 && sends == 0);
+  assert(do_routine(0, 0, loopback, start + 2 * SECOND) == 0 && sends == 1);
+  assert(do_routine(0, 0, loopback, start + 3 * SECOND) == 0 && sends == 1);
   assert(conn->state == CONN_SYN_SENT);
-  assert(do_routine(0, 0, "lo", start + 4 * SECOND) == 0 && sends == 2);
+  assert(do_routine(0, 0, loopback, start + 4 * SECOND) == 0 && sends == 2);
   assert(conn->state == CONN_IDLE);
 
   // Zero retries still allows a full interval for the first probe's reply.
@@ -335,11 +336,11 @@ static void test_timer_deadlines(void) {
   conn->state = CONN_ESTABLISHED;
   conn->settings.keepalive = (struct filter_keepalive){.time = 2, .interval = 10, .retry = 0};
   sends = 0;
-  assert(do_routine(0, 0, "lo", start + 2 * SECOND) == 0 && sends == 1);
-  assert(do_routine(0, 0, "lo", start + 3 * SECOND) == 0 && sends == 1);
-  assert(do_routine(0, 0, "lo", start + 12 * SECOND - 1) == 0 && sends == 1);
+  assert(do_routine(0, 0, loopback, start + 2 * SECOND) == 0 && sends == 1);
+  assert(do_routine(0, 0, loopback, start + 3 * SECOND) == 0 && sends == 1);
+  assert(do_routine(0, 0, loopback, start + 12 * SECOND - 1) == 0 && sends == 1);
   assert(conn->state == CONN_ESTABLISHED);
-  assert(do_routine(0, 0, "lo", start + 12 * SECOND) == 0 && sends == 2);
+  assert(do_routine(0, 0, loopback, start + 12 * SECOND) == 0 && sends == 2);
   assert(conn->state == CONN_IDLE);
 
   // Probe at two seconds, retry at four and six, then reset at eight.
@@ -347,16 +348,16 @@ static void test_timer_deadlines(void) {
   conn->state = CONN_ESTABLISHED;
   conn->settings.keepalive = (struct filter_keepalive){.time = 2, .interval = 2, .retry = 2};
   sends = 0;
-  assert(do_routine(0, 0, "lo", start + SECOND) == 0 && sends == 0);
-  assert(do_routine(0, 0, "lo", start + 2 * SECOND) == 0 && sends == 1);
-  assert(do_routine(0, 0, "lo", start + 3 * SECOND - 1) == 0 && sends == 1);
-  assert(do_routine(0, 0, "lo", start + 4 * SECOND) == 0 && sends == 2);
-  assert(do_routine(0, 0, "lo", start + 5 * SECOND) == 0 && sends == 2);
+  assert(do_routine(0, 0, loopback, start + SECOND) == 0 && sends == 0);
+  assert(do_routine(0, 0, loopback, start + 2 * SECOND) == 0 && sends == 1);
+  assert(do_routine(0, 0, loopback, start + 3 * SECOND - 1) == 0 && sends == 1);
+  assert(do_routine(0, 0, loopback, start + 4 * SECOND) == 0 && sends == 2);
+  assert(do_routine(0, 0, loopback, start + 5 * SECOND) == 0 && sends == 2);
   assert(conn->state == CONN_ESTABLISHED);
-  assert(do_routine(0, 0, "lo", start + 6 * SECOND) == 0 && sends == 3);
-  assert(do_routine(0, 0, "lo", start + 8 * SECOND - 1) == 0 && sends == 3);
+  assert(do_routine(0, 0, loopback, start + 6 * SECOND) == 0 && sends == 3);
+  assert(do_routine(0, 0, loopback, start + 8 * SECOND - 1) == 0 && sends == 3);
   assert(conn->state == CONN_ESTABLISHED);
-  assert(do_routine(0, 0, "lo", start + 8 * SECOND) == 0 && sends == 4);
+  assert(do_routine(0, 0, loopback, start + 8 * SECOND) == 0 && sends == 4);
   assert(conn->state == CONN_IDLE);
   present[0] = false;
 }

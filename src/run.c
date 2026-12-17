@@ -137,9 +137,14 @@ static inline int tc_hook_create_attach(struct bpf_tc_hook* hook, struct bpf_tc_
   return 0;
 }
 
+struct interface {
+  const char* name;
+  int index;
+};
+
 // This function is somewhat heavy (see comments below), and is called often. Probably does
 // not really matter since this is not performance-critical either.
-static int handle_send_ctrl_packet(struct send_options* s, const char* ifname) {
+static int handle_send_ctrl_packet(struct send_options* s, struct interface iface) {
   // We don't store raw socket because if we do, kernel will forward all TCP traffic to it.
   //
   // Maybe setting reception buffer size to 0 will help, but it's just prevent packets from storing
@@ -155,7 +160,7 @@ static int handle_send_ctrl_packet(struct send_options* s, const char* ifname) {
   try_e(setsockopt(sk, level, opt, &yes, sizeof(yes)), _("failed to set IP free bind: %s"), strret);
 
   struct sockaddr_storage saddr, daddr;
-  conn_tuple_to_addrs(&s->conn, &saddr, &daddr);
+  conn_tuple_to_addrs(&s->conn, iface.index, &saddr, &daddr);
 
   __u32 csum = IPPROTO_TCP;
   for (int i = 0; i < 8; i++) {
@@ -197,7 +202,7 @@ static int handle_send_ctrl_packet(struct send_options* s, const char* ifname) {
   if (syn) {
     // Look up MTU in time for (probably) correctness
     struct ifreq ifr;
-    strncpy(ifr.ifr_name, ifname, sizeof(ifr.ifr_name));
+    strncpy(ifr.ifr_name, iface.name, sizeof(ifr.ifr_name));
     ioctl(sk, SIOCGIFMTU, &ifr);
     __u16 mss = ip_proto(&s->conn.local) == AF_INET ? max(ifr.ifr_mtu, 576) - 40
                                                     : max(ifr.ifr_mtu, 1280) - 60;
@@ -226,7 +231,7 @@ static int handle_send_ctrl_packet(struct send_options* s, const char* ifname) {
 }
 
 static inline int send_ctrl_packet(struct conn_tuple* conn, __be32 flags, __u32 seq, __u32 ack_seq,
-                                   __u32 window, const char* ifname) {
+                                   __u32 window, struct interface iface) {
   struct send_options s = {
     .conn = *conn,
     .flags = flags,
@@ -234,7 +239,7 @@ static inline int send_ctrl_packet(struct conn_tuple* conn, __be32 flags, __u32 
     .ack_seq = ack_seq,
     .window = window,
   };
-  return handle_send_ctrl_packet(&s, ifname);
+  return handle_send_ctrl_packet(&s, iface);
 }
 
 static int store_packet(struct bpf_map* conns, int update_fd, struct conn_tuple* conn_key,
@@ -284,7 +289,7 @@ static int connection_matches(int fd, const struct conn_tuple* conn) {
   return err == -ENOENT ? 0 : err ?: 1;
 }
 
-static int retire_unmatched(int conns_fd, int whitelist_fd, const char* ifname) {
+static int retire_unmatched(int conns_fd, int whitelist_fd, struct interface iface) {
   struct bpf_map_iter iter = {.map_fd = conns_fd, .map_name = "mimic_conns"};
   struct conn_tuple next;
   int more = try(bpf_map_iter_next(&iter, &next));
@@ -297,7 +302,7 @@ static int retire_unmatched(int conns_fd, int whitelist_fd, const char* ifname) 
     int err = bpf_map_lookup_and_delete_elem_flags(conns_fd, &key, &conn, BPF_F_LOCK);
     if (err == -ENOENT) continue;
     try(err);
-    if (conn.state != CONN_IDLE) send_ctrl_packet(&key, TCP_FLAG_RST, conn.seq, 0, 0, ifname);
+    if (conn.state != CONN_IDLE) send_ctrl_packet(&key, TCP_FLAG_RST, conn.seq, 0, 0, iface);
     packet_buf_free((struct packet_buf*)(uintptr_t)conn.pktbuf);
     log_conn(LOG_INFO, &key, _("connection removed by configuration reload"));
   }
@@ -307,7 +312,7 @@ static int retire_unmatched(int conns_fd, int whitelist_fd, const char* ifname) 
 struct handle_rb_event_ctx {
   struct bpf_map* conns;
   int update_fd;
-  const char* ifname;
+  struct interface iface;
   const struct whitelist* active;
   bool stopping;
 };
@@ -349,7 +354,7 @@ static int handle_rb_event(void* data_ctx, void* data, size_t data_sz) {
       break;
     case RB_ITEM_SEND_OPTIONS:
       name = N_("sending control packets");
-      ret = handle_send_ctrl_packet(&item->send_options, ctx->ifname);
+      ret = handle_send_ctrl_packet(&item->send_options, ctx->iface);
       break;
     case RB_ITEM_STORE_PACKET:
       name = N_("storing packet");
@@ -365,7 +370,8 @@ static int handle_rb_event(void* data_ctx, void* data, size_t data_sz) {
       break;
     case RB_ITEM_CONSUME_PKTBUF:
       name = N_("consuming packet buffer");
-      ret = packet_buf_consume((struct packet_buf*)(uintptr_t)item->pktbuf, &consumed);
+      ret = packet_buf_consume((struct packet_buf*)(uintptr_t)item->pktbuf, ctx->iface.index,
+                               &consumed);
       if (!consumed) packet_buf_free((struct packet_buf*)(uintptr_t)item->pktbuf);
       if (ret < 0) {
         log_debug(_("error %s: %s"), gettext(name), strerror(-ret));
@@ -386,7 +392,7 @@ static int handle_rb_event(void* data_ctx, void* data, size_t data_sz) {
 }
 
 // Retry, keepalive, cleanup
-static int do_routine(int conns_fd, int update_fd, const char* ifname, __u64 tstamp) {
+static int do_routine(int conns_fd, int update_fd, struct interface iface, __u64 tstamp) {
   struct conn_tuple next;
   struct connection conn;
   struct bpf_map_iter iter = {.map_fd = conns_fd, .map_name = "mimic_conns"};
@@ -411,7 +417,7 @@ static int do_routine(int conns_fd, int update_fd, const char* ifname, __u64 tst
         } else if (retry_secs != 0 && retry_secs % interval == 0) {
           log_conn(LOG_INFO, &key, _("retry sending SYN"));
           send_ctrl_packet(&key, TCP_FLAG_SYN | conn_max_window(&conn), conn.seq - 1, 0,
-                           conn.window, ifname);
+                           conn.window, iface);
         }
         break;
       }
@@ -434,7 +440,7 @@ static int do_routine(int conns_fd, int update_fd, const char* ifname, __u64 tst
             if (!try(update_conn(update_fd, &key, &conn, CONN_KEEPALIVE, tstamp))) continue;
             log_conn(LOG_DEBUG, &key, _("sending keepalive"));
             send_ctrl_packet(&key, TCP_FLAG_ACK | conn_max_window(&conn), conn.seq - 1,
-                             conn.ack_seq, conn.window, ifname);
+                             conn.ack_seq, conn.window, iface);
           } else {
             __u64 reset_secs = time_diff(SECOND, tstamp, conn.reset_tstamp);
             __u32 interval = conn.settings.keepalive.interval;
@@ -443,7 +449,7 @@ static int do_routine(int conns_fd, int update_fd, const char* ifname, __u64 tst
             } else if (reset_secs != 0 && reset_secs % interval == 0) {
               log_conn(LOG_DEBUG, &key, _("sending keepalive"));
               send_ctrl_packet(&key, TCP_FLAG_ACK | conn_max_window(&conn), conn.seq - 1,
-                               conn.ack_seq, conn.window, ifname);
+                               conn.ack_seq, conn.window, iface);
             }
           }
         }
@@ -465,7 +471,7 @@ static int do_routine(int conns_fd, int update_fd, const char* ifname, __u64 tst
     if (reset) {
       if (!remove) conn_reset(&conn, tstamp);
       log_destroy(LOG_WARN, &key, DESTROY_TIMED_OUT, conn_cooldown_display(&conn));
-      send_ctrl_packet(&key, TCP_FLAG_RST, conn.seq, 0, 0, ifname);
+      send_ctrl_packet(&key, TCP_FLAG_RST, conn.seq, 0, 0, iface);
     }
   }
   return 0;
@@ -496,7 +502,7 @@ static inline bool is_kmod_loaded() {
   return false;
 }
 
-static inline int terminate_all_conns(int mimic_conns_fd, const char* ifname) {
+static inline int terminate_all_conns(int mimic_conns_fd, struct interface iface) {
   if (mimic_conns_fd < 0) return 0;
   struct conn_tuple key;
   struct connection conn;
@@ -504,7 +510,7 @@ static inline int terminate_all_conns(int mimic_conns_fd, const char* ifname) {
   while (try(bpf_map_iter_next(&iter, &key))) {
     try(bpf_map_lookup_elem_flags(mimic_conns_fd, &key, &conn, BPF_F_LOCK),
         _("failed to get value from map '%s': %s"), "mimic_conns", strret);
-    if (conn.state != CONN_IDLE) send_ctrl_packet(&key, TCP_FLAG_RST, 0, 0, 0, ifname);
+    if (conn.state != CONN_IDLE) send_ctrl_packet(&key, TCP_FLAG_RST, 0, 0, 0, iface);
   }
   return 0;
 }
@@ -526,7 +532,7 @@ static int free_conn_packet_buffers(int conns_fd) {
 
 static inline int run_bpf(struct run_args* args, const struct run_args* base, int lock_fd,
                           int ifindex) {
-  const char* ifname = args->ifname;
+  struct interface iface = {.name = args->ifname, .index = ifindex};
   struct reload job = RELOAD_INIT;
   bool reload_requested = false, retire_pending = false;
   int retcode;
@@ -564,7 +570,7 @@ static inline int run_bpf(struct run_args* args, const struct run_args* base, in
 #endif
 
   struct ring_buffer* rb = NULL;
-  struct handle_rb_event_ctx ctx = {.ifname = ifname, .active = &active};
+  struct handle_rb_event_ctx ctx = {.iface = iface, .active = &active};
 
   // Block signals before attaching anything. signalfd will deliver them to
   // the event loop even if they arrive during startup.
@@ -746,13 +752,12 @@ static inline int run_bpf(struct run_args* args, const struct run_args* base, in
         __u64 expirations;
         read(timer, &expirations, sizeof(expirations));
         if (retire_pending) {
-          retire_pending = retire_unmatched(mimic_conns_fd, active.fd, ifname) < 0;
+          retire_pending = retire_unmatched(mimic_conns_fd, active.fd, iface) < 0;
           if (retire_pending) continue;
         }
         struct timespec ts;
         clock_gettime(CLOCK_BOOTTIME, &ts);
-        retcode =
-          do_routine(mimic_conns_fd, ctx.update_fd, ifname, ts.tv_sec * SECOND + ts.tv_nsec);
+        retcode = do_routine(mimic_conns_fd, ctx.update_fd, iface, ts.tv_sec * SECOND + ts.tv_nsec);
         if (retcode < 0) log_error(_("connection maintenance failed: %s"), strerror(-retcode));
 
       } else if (events[i].data.fd == active.rtnl) {
@@ -772,7 +777,7 @@ static inline int run_bpf(struct run_args* args, const struct run_args* base, in
         log_error(_("configuration reload failed, keeping previous configuration"));
       } else {
         live_bss->log_verbosity = log_get_verbosity();
-        retcode = retire_unmatched(mimic_conns_fd, active.fd, ifname);
+        retcode = retire_unmatched(mimic_conns_fd, active.fd, iface);
         retire_pending = retcode < 0;
         if (retire_pending)
           log_error(_("failed to retire unmatched connections, will retry: %s"),
@@ -794,7 +799,7 @@ static inline int run_bpf(struct run_args* args, const struct run_args* base, in
   retcode = 0;
 cleanup:
   reload_destroy(&job);
-  terminate_all_conns(mimic_conns_fd, ifname);
+  terminate_all_conns(mimic_conns_fd, iface);
   if (tc_attached) {
     int err = tc_detach_owned(&tc_hook_egress, &tc_opts_egress);
     if (err < 0) log_warn(_("failed to detach TC egress program: %s"), strerror(-err));

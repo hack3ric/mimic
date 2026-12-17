@@ -7,13 +7,16 @@ load env/switch
 setup_file() {
   [ "$UID" -eq 0 ] || skip
   switch_env_setup --no-offload
-  # Keep ARP out of the delay applied to the SYN-ACK.
+  # Keep ARP and IPv6 neighbor discovery out of the delay applied to the SYN-ACK.
   local i peer ip mac
   for i in 0 1; do
     peer=$((1 - i))
     ip=$(strip_ip_cidr "${veth_ipv4[peer]}")
     mac=$(ip -n "${netns[peer]}" -j link show "${veth[peer]}" | jq -r '.[0].address')
     ip -n "${netns[i]}" neigh replace "$ip" lladdr "$mac" dev "${veth[i]}" nud permanent
+    ip -n "${netns[i]}" addr add "fe80::$((i + 1))/64" dev "${veth[i]}" nodad
+    ip -n "${netns[i]}" neigh replace "fe80::$((peer + 1))" lladdr "$mac" \
+      dev "${veth[i]}" nud permanent
   done
   # Deliver the SYN-ACK after the 0:0 timeout (2s plus up to one sweep)
   # but before the 0:3 timeout (8s).
@@ -47,19 +50,23 @@ wait_for_log() {
   }
 }
 
-hold_final_ack() {
-  local ip port
-  ip=$(strip_ip_cidr "${veth_ipv4[1]}")
-  port=$(generate_port)
-  "${server[@]}" "$mimic" run "${veth[1]}" -flocal="$ip:$port,handshake=0:$1" \
+start_pair() {
+  local endpoint=$1 retries=$2
+  "${server[@]}" "$mimic" run "${veth[1]}" -flocal="$endpoint,handshake=0:$retries" \
     $MIMIC_TEST_EXTRA_ARGS >"$log" 2>&1 &
   pids+=("$!")
-  "${client[@]}" "$mimic" run "${veth[0]}" -fremote="$ip:$port,handshake=15:0" \
+  "${client[@]}" "$mimic" run "${veth[0]}" -fremote="$endpoint,handshake=15:0" \
     $MIMIC_TEST_EXTRA_ARGS >"$BATS_TEST_TMPDIR/client.log" 2>&1 &
   pids+=("$!")
   wait_for_log "$log" "successfully deployed"
   wait_for_log "$BATS_TEST_TMPDIR/client.log" "successfully deployed"
+}
 
+hold_final_ack() {
+  local ip port
+  ip=$(strip_ip_cidr "${veth_ipv4[1]}")
+  port=$(generate_port)
+  start_pair "$ip:$port" "$1"
   "${client[@]}" bash -c "echo test >/dev/udp/$ip/$port"
   wait_for_log "$log" "accepting connection"
   sleep 1.2
@@ -74,4 +81,16 @@ hold_final_ack() {
 @test "a passive handshake with zero retries still waits for the ACK and then expires" {
   hold_final_ack 0
   wait_for_log "$log" "connection destroyed (timed out)"
+}
+
+@test "IPv6 link-local peers establish a connection and deliver the buffered datagram" {
+  local port received="$BATS_TEST_TMPDIR/received"
+  port=$(generate_port)
+  start_pair "[fe80::2]:$port" 3
+  "${server[@]}" socat -u "udp6-recv:$port" - >"$received" &
+  pids+=("$!")
+  echo test | "${client[@]}" socat -u - \
+    "udp6-sendto:[fe80::2%${veth[0]}]:$port,bind=[fe80::1%${veth[0]}]"
+  wait_for_log "$log" "connection established"
+  wait_for 5 grep -qx test "$received"
 }

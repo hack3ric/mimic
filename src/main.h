@@ -112,14 +112,14 @@ struct packet {
 bool packet_buf_budget_available(size_t len);
 struct packet_buf* packet_buf_new(struct conn_tuple* conn);
 int packet_buf_push(struct packet_buf* buf, const char* data, size_t len, bool l4_csum_partial);
-int packet_buf_consume(struct packet_buf* buf, bool* consumed);
+int packet_buf_consume(struct packet_buf* buf, int ifindex, bool* consumed);
 void packet_buf_drain(struct packet_buf* buf);
 void packet_buf_free(struct packet_buf* buf);
 
 int notify_ready();
 
 void get_lock_file_name(char* dest, size_t dest_len, int ifindex);
-void conn_tuple_to_addrs(const struct conn_tuple* conn, struct sockaddr_storage* saddr,
+void conn_tuple_to_addrs(const struct conn_tuple* conn, int ifindex, struct sockaddr_storage* saddr,
                          struct sockaddr_storage* daddr);
 
 void ip_fmt(const struct in6_addr* ip, char* dest);

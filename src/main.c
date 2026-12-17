@@ -36,7 +36,7 @@ void get_lock_file_name(char* dest, size_t dest_len, int ifindex) {
   snprintf(dest, dest_len, "%s/%lx_%d.lock", MIMIC_RUNTIME_DIR, netns, ifindex);
 }
 
-void conn_tuple_to_addrs(const struct conn_tuple* conn, struct sockaddr_storage* saddr,
+void conn_tuple_to_addrs(const struct conn_tuple* conn, int ifindex, struct sockaddr_storage* saddr,
                          struct sockaddr_storage* daddr) {
   if (ip_proto(&conn->local) == AF_INET) {
     struct sockaddr_in *sa = (typeof(sa))saddr, *da = (typeof(da))daddr;
@@ -46,6 +46,8 @@ void conn_tuple_to_addrs(const struct conn_tuple* conn, struct sockaddr_storage*
     struct sockaddr_in6 *sa = (typeof(sa))saddr, *da = (typeof(da))daddr;
     *sa = (typeof(*da)){.sin6_family = AF_INET6, .sin6_addr = conn->local};
     *da = (typeof(*da)){.sin6_family = AF_INET6, .sin6_addr = conn->remote};
+    if (IN6_IS_ADDR_LINKLOCAL(&conn->local)) sa->sin6_scope_id = ifindex;
+    if (IN6_IS_ADDR_LINKLOCAL(&conn->remote)) da->sin6_scope_id = ifindex;
   }
 }
 

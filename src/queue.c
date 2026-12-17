@@ -114,7 +114,7 @@ int packet_buf_push(struct packet_buf* buf, const char* data, size_t len, bool l
   return 0;
 }
 
-int packet_buf_consume(struct packet_buf* buf, bool* consumed) {
+int packet_buf_consume(struct packet_buf* buf, int ifindex, bool* consumed) {
   if (!buf) {
     *consumed = true;
     return 0;
@@ -127,7 +127,7 @@ int packet_buf_consume(struct packet_buf* buf, bool* consumed) {
   int sk raii(closep) =
     try_e(socket(ip_proto(&buf->conn.local), SOCK_RAW | SOCK_NONBLOCK, IPPROTO_UDP));
   struct sockaddr_storage saddr, daddr;
-  conn_tuple_to_addrs(&buf->conn, &saddr, &daddr);
+  conn_tuple_to_addrs(&buf->conn, ifindex, &saddr, &daddr);
 
   if (log_enabled(LOG_DEBUG)) {
     char ip_str[INET6_ADDRSTRLEN];
