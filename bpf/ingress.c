@@ -428,7 +428,8 @@ int ingress_handler(struct xdp_md* xdp) {
     ipv4->protocol = IPPROTO_UDP;
 
     __u32 ipv4_csum = (__u16)~ntohs(ipv4->check);
-    ipv4_csum -= reserve_len;
+    // Subtract in one's complement so a borrow wraps at 16 bits.
+    ipv4_csum += (__u16)~reserve_len;
     ipv4_csum += IPPROTO_UDP - IPPROTO_TCP;
     ipv4->check = htons(csum_fold(ipv4_csum));
   } else if (ipv6) {
