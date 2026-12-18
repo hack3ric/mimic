@@ -1,8 +1,0 @@
-modname=mimic
-modver=@@MODULE_VERSION@@
-built_modules="$modname.ko"
-
-build() {
-  cp -r "$srcdir"/* "$builddir"
-  make $MAKEFLAGS -C "$builddir" KERNEL_UNAME="$kernel_ver" @@EXTRA_OPTS@@
-}

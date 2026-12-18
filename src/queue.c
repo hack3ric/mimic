@@ -53,7 +53,7 @@ void queue_free(struct queue* q) {
   q->head = q->tail = NULL;
 }
 
-static inline struct packet* packet_new(const char* data, size_t len, bool l4_csum_partial) {
+static inline struct packet* packet_new(const char* data, size_t len) {
   struct packet* result = malloc(sizeof(*result));
   if (!result) return NULL;
   result->data = malloc(len);
@@ -63,10 +63,8 @@ static inline struct packet* packet_new(const char* data, size_t len, bool l4_cs
   }
   result->len = len;
   memcpy(result->data, data, len);
-  if (l4_csum_partial) {
-    __u32 csum = calc_csum(result->data, len);
-    *(__be16*)(result->data + offsetof(struct udphdr, check)) = htons(csum_fold(csum));
-  }
+  __u32 csum = calc_csum(result->data, len);
+  *(__be16*)(result->data + offsetof(struct udphdr, check)) = htons(csum_fold(csum));
   return result;
 }
 
@@ -97,12 +95,13 @@ struct packet_buf* packet_buf_new(struct conn_tuple* conn) {
   return result;
 }
 
-int packet_buf_push(struct packet_buf* buf, const char* data, size_t len, bool l4_csum_partial) {
+int packet_buf_push(struct packet_buf* buf, const char* data, size_t len) {
+  if (len < sizeof(struct udphdr)) return -EINVAL;
   if (buf->queue.len >= PACKET_BUF_MAX_PACKETS || len > PACKET_BUF_MAX_BYTES - buf->size ||
       !packet_buf_budget_available(len))
     return -ENOBUFS;
 
-  struct packet* pkt = try_p(packet_new(data, len, l4_csum_partial));
+  struct packet* pkt = try_p(packet_new(data, len));
   int ret = queue_push(&buf->queue, pkt, queued_packet_free);
   if (ret < 0) {
     packet_free(pkt);
@@ -140,8 +139,7 @@ int packet_buf_consume(struct packet_buf* buf, int ifindex, bool* consumed) {
   struct queue_node* pn;
   while ((pn = queue_pop(&buf->queue))) {
     struct packet* p = pn->data;
-    if (sendto(sk, p->data, p->len, 0, (struct sockaddr*)&daddr, sizeof(daddr)) < 0)
-      ret = -errno;
+    if (sendto(sk, p->data, p->len, 0, (struct sockaddr*)&daddr, sizeof(daddr)) < 0) ret = -errno;
     queue_node_free(pn);
   }
 

@@ -3,7 +3,6 @@
 
 # Object files
 *.o
-*.ko
 *.obj
 *.elf
 
@@ -42,14 +41,6 @@
 *.idb
 *.pdb
 
-# Kernel Module Compile Results
-*.mod*
-*.cmd
-.tmp_versions/
-modules.order
-Module.symvers
-Mkfile.old
-
 /.vscode/
 /src/bpf_skel.h
 /bpf/vmlinux/system.h
@@ -57,9 +48,6 @@ Mkfile.old
 /.cache
 /linux-source-*
 /make
-/kmod/dkms.conf
-/kmod/AKMBUILD
-/kmod/overlay
 .pc
 compile_commands.json
 /benchmark/config

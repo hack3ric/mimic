@@ -97,7 +97,6 @@ vm_prepare() {
   vm_boot prepare 2221 "$staging" 0
   vm_ready prepare "${vm_pids[0]}"
   ssh -F "$tmp/ssh.conf" prepare 'sudo bash -se' <<'CHECK'
-test -d "/lib/modules/$(uname -r)/build"
 test -e /sys/kernel/btf/vmlinux
 for bin in clang bpftool wg iperf3 udp2raw phantun_client phantun_server; do
   command -v "$bin"

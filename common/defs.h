@@ -124,11 +124,6 @@
 #define tcp_flag_word(tp) (((union tcp_word_hdr*)(tp))->words[3])
 #endif
 
-#define CHECKSUM_NONE 0
-#define CHECKSUM_UNNECESSARY 1
-#define CHECKSUM_COMPLETE 2
-#define CHECKSUM_PARTIAL 3
-
 #define IPPROTO_HOPOPTS 0
 #define IPPROTO_ROUTING 43
 #define IPPROTO_FRAGMENT 44
@@ -481,7 +476,6 @@ struct rb_item {
     struct {
       struct conn_tuple conn_key;
       __u16 len;
-      bool l4_csum_partial;
     } store_packet;
     __u64 pktbuf;
   };

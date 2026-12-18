@@ -5,8 +5,8 @@ export DEBIAN_FRONTEND=noninteractive
 systemctl mask --now apt-daily.timer apt-daily-upgrade.timer
 apt-get -o Acquire::Retries=3 update
 apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
-  linux-image-amd64 linux-headers-amd64 build-essential clang bpftool libbpf-dev \
-  libelf-dev pkg-config pahole kmod ethtool iproute2 iputils-ping nftables iptables \
+  linux-image-amd64 build-essential clang bpftool libbpf-dev \
+  libelf-dev pkg-config ethtool iproute2 iputils-ping nftables iptables \
   iperf3 wireguard-tools unzip ca-certificates curl
 systemctl disable --now iperf3.service
 echo net.ipv4.ip_forward=1 >/etc/sysctl.d/90-benchmark.conf

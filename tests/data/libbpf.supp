@@ -50,17 +50,3 @@
   fun:bpf_map_get_next_key
   ...
 }
-
-# Valgrind may not track kernel-written module BTF data used
-# by libbpf to resolve kfunc call instructions.
-{
-  libbpf_kfunc_relocation
-  Memcheck:Param
-  bpf(attr->insns)
-  fun:syscall
-  ...
-  fun:bpf_prog_load
-  ...
-  fun:bpf_object__load_skeleton
-  fun:mimic_bpf__load
-}

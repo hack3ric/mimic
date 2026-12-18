@@ -9,7 +9,6 @@ on:
       - "**/Makefile"
       - debian/**
       - install/**
-      - kmod/**
       # - tests/**
       - tools/**
   pull_request:
@@ -97,11 +96,5 @@ jobs:
           path: packages-noble-${{ matrix.arch }}
       - name: Test Install
         run: |
-          sudo apt install ./packages-noble-${{ matrix.arch }}/*.deb linux-headers-`uname -r`
-          sudo modprobe mimic
-      - name: Upload log
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: dkms-make-log
-          path: /var/lib/dkms/mimic/*/build/make.log
+          sudo apt install ./packages-noble-${{ matrix.arch }}/mimic_*.deb
+          sudo mimic run lo --check

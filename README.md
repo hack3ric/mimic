@@ -14,17 +14,11 @@ Install from official Debian repository (>= 13, though version may not be the ne
 
 On Arch Linux, build and install the PKGBUILD `mimic-bpf` or `mimic-bpf-git` from AUR.
 
-Mimic currently ships prebuilt packages for Debian 12 (bookworm), 13 (trixie) and Ubuntu 24.04 (noble) for x86_64 in [GitHub releases](https://github.com/hack3ric/mimic/releases). Release artifacts contains:
-
-- **`<codename>_mimic_<ver>_<arch>.deb`: Mimic CLI**
-- **`<codename>_mimic-dkms_<ver>_<arch>.deb`: Mimic kernel module for DKMS**
-- `<codename>_mimic{,-dkms}_dbgsym_<ver>_<arch>.{,d}deb`: Debug symbols
-- `*.sha256`: SHA256 checksum of the corresponding file
-
-To install, download both `mimic` and `mimic-dkms` packages (the first two of the above) *prefixed with the correct distribution codename* and install with:
+For Debian 12 (bookworm), Debian 13 (trixie) and Ubuntu 24.04 (noble), download `<codename>_mimic_<ver>_<arch>.deb` from [GitHub releases](https://github.com/hack3ric/mimic/releases). Choose the file for your distribution and architecture, then install it and check deployment on loopback.
 
 ```console
-# apt install ./*_mimic_*.deb ./*_mimic-dkms_*.deb
+# apt install ./*_mimic_*.deb
+# mimic run lo --check
 ```
 
 OpenWrt support is currently experimental, see [`openwrt` branch](https://github.com/hack3ric/mimic/tree/openwrt) and [OpenWrt Support](docs/openwrt.md) documentation.
@@ -53,13 +47,13 @@ The following shows how Mimic works visually:
 
 ## Benchmark
 
-Run `benchmark/run.bash --vm` to repeat these tests. The [benchmark guide](benchmark/README.md) covers VM prerequisites, running on two existing Linux hosts and regenerating the tables.
+These results predate the switch to TC software checksumming. Run `benchmark/run.bash --vm` to measure the current version. The [benchmark guide](benchmark/README.md) covers VM prerequisites, running on two existing Linux hosts and regenerating the tables.
 
 ### Environment
 
 - Intel Core i9-13900F host running Arch Linux and QEMU/KVM 11.1.4
 - 2 Debian 13 guests running Linux 6.12.122, each with 4 vCPUs, 2 GiB RAM and an emulated e1000e NIC on a private link
-- Mimic `65699f6` built with Clang 19.1.7, the kfunc checksum module and XDP in skb mode
+- Mimic `65699f6` built with Clang 19.1.7 and XDP in skb mode
 - udp2raw 20261129.0 with FakeTCP and `--fix-gro`, Phantun 0.8.1
 - iperf3 3.18
 

@@ -44,7 +44,7 @@ int send_ctrl_packet(struct conn_tuple* conn, __be32 flags, __u32 seq, __u32 ack
   return 0;
 }
 
-int store_packet(struct __sk_buff* skb, __u32 pkt_off, struct conn_tuple* key, int ip_summed) {
+int store_packet(struct __sk_buff* skb, __u32 pkt_off, struct conn_tuple* key) {
   int retcode;
   __u32 data_len = skb->len - pkt_off;
   if (unlikely(!key || data_len > MAX_PACKET_SIZE)) return TC_ACT_SHOT;
@@ -61,7 +61,6 @@ int store_packet(struct __sk_buff* skb, __u32 pkt_off, struct conn_tuple* key, i
   item->type = RB_ITEM_STORE_PACKET;
   item->store_packet.conn_key = *key;
   item->store_packet.len = data_len;
-  item->store_packet.l4_csum_partial = ip_summed == CHECKSUM_PARTIAL;
 
   char* packet = NULL;
   __u32 offset = 0, i = 0;

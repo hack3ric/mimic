@@ -2,43 +2,29 @@
 
 ## Dependencies
 
-- **Linux kernel**: [as mentioned in Getting Started](getting-started.md#platform-support), with matching kernel headers for builds that include the Mimic module: `` apt install linux-{image,headers}-$(uname -r) `` on Debian or similar
 - **GNU make**
-- **Clang**: version >= 15
-- **GCC** (if kernel is built using it)
-- **pahole, bpftool**: for generating BPF stuff
+- **A C compiler** for the CLI
+- **Clang 15 or later** with the BPF target
+- **bpftool** to link the eBPF objects and generate the skeleton
 - **libbpf 1.x**: `apt install libbpf-dev` on Debian or similar
 - **argp-standalone** (if not glibc)
 - (optional) **libxdp**
 
 ## Building
 
-Just simply run `make` to compile:
+Run `make` or `make build` to build the CLI with the eBPF programs embedded.
+Check the [kernel requirements](getting-started.md#platform-support) and test deployment on loopback.
 
 ```console
-$ make  # or...
-$ make build  # or...
-$ make build-cli build-tools build-kmod
+$ make build
+$ sudo out/mimic run lo --check
 ```
 
-To build statically linked CLI and tools, specify `STATIC=1`.
+Use `make STATIC=1` for a statically linked CLI.
 
-Additionally, [checksum hacks](checksum-hacks.md) can be specified:
-
-```console
-$ make CHECKSUM_HACK=kfunc  # This is the default
-$ make build CHECKSUM_HACK=tc  # Experimental, skips the Mimic kernel module
-$ make CHECKSUM_HACK=kprobe
-$ make CHECKSUM_HACK=kprobe NO_CORE=1  # For kernels without BTF
-```
-
-For the [TC checksum backend](checksum-hacks.md#tc-checksum-action), run
-`sudo out/mimic run lo --check` after building. Use `sudo make test CHECKSUM_HACK=tc`
-to test the same backend. Plain `make test` switches back to the default build.
-
-`NO_CORE=1` disables CO-RE relocations while retaining the program's BTF function
-metadata required by `bpf_loop()` callbacks. `STRIP_BTF_EXT=1` remains a legacy
-alias for `NO_CORE=1`; it no longer removes `.BTF.ext`.
+For kernels without BTF, use `make NO_CORE=1`. This disables CO-RE relocations
+while retaining the BTF function metadata required by `bpf_loop()` callbacks.
+`STRIP_BTF_EXT=1` remains a legacy alias for `NO_CORE=1`.
 
 ## Building Distro Packages
 
@@ -50,7 +36,7 @@ $ cd mimic-bpf*
 $ makepkg -si
 ```
 
-Debian (>= 12, bookworm or later) and Ubuntu (>= 23.04, lunar or later) users can directly build Mimic as .deb package, with DKMS support:
+Debian (>= 12, bookworm or later) and Ubuntu (>= 23.04, lunar or later) users can directly build Mimic as a .deb package.
 
 ```console
 $ sudo apt build-dep .
@@ -60,15 +46,11 @@ $ debuild -b -us -uc
 Then install with:
 
 ```console
-# apt install ../mimic_*.deb ../mimic-dkms_*.deb
+# apt install ../mimic_*.deb
 ```
 
 Debian < 12 (bullseye, buster or earlier) and Ubuntu < 23.04 (kinetic, jammy or earlier) are not supported due to outdated libbpf 0.x and Linux kernel < 6.1.
 Debian 12 and Ubuntu before 24.10 need to enable Backports repository for the build dependency `dh-sequence-dlopenlibdeps`.
-
-## Notes on Building Kernel Module
-
-*TODO: multiple options for vmlinux and resolve_btfids workaround*
 
 ## Tests & Benchmark
 
@@ -77,7 +59,7 @@ Mimic uses [network namespaces](https://www.man7.org/linux/man-pages/man7/networ
 To run tests or benchmark, first install test dependencies:
 
 ```
-# apt install bats ethtool iperf3 jq socat tshark wireguard-tools
+# apt install bats conntrack ethtool iperf3 jq socat tshark wireguard-tools
 ```
 
 Then simply:

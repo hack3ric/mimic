@@ -5,7 +5,7 @@
 Mimic is a Linux networking tool. The CLI in `src/` loads the eBPF programs in
 `bpf/`. Outgoing packets pass through TC in `egress.c`, and incoming packets
 pass through XDP in `ingress.c`. Keep definitions shared by the CLI and eBPF
-programs in `common/`. The checksum kernel module lives in `kmod/`.
+programs in `common/`.
 
 Use `docs/` for guides and the man page, `install/` for the sample configuration
 and systemd template, and `debian/` for packaging. Build artifacts go in `out/`.
@@ -14,12 +14,12 @@ rebuild to update it.
 
 ## Build and Run Locally
 
-See [docs/building.md](docs/building.md) for Linux dependencies and kernel headers.
+See [docs/building.md](docs/building.md) for Linux dependencies.
 Run these commands from the repository root.
 
-- `make build` builds the CLI, kernel module, and helper tools.
+- `make build` builds the CLI with embedded eBPF programs.
 - `make build-cli MODE=debug` builds the CLI with debug symbols and embeds the eBPF programs.
-- `sudo out/mimic run lo --check` checks deployment on loopback and exits. The default `kfunc` build requires the matching `mimic` kernel module to be loaded.
+- `sudo out/mimic run lo --check` checks deployment on loopback and exits.
 
 ## Coding Style and Naming
 

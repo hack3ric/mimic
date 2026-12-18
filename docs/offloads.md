@@ -5,11 +5,16 @@
 | UDP datagrams arrive merged or disappear in batches | [Disable UDP GSO in the sending application](#udp-segmentation-offload). |
 | Throughput drops during bursts on PPPoE or a VLAN | [Disable GRO on the receiver's underlying Ethernet interface](#receive-offload-on-pppoe-and-vlan-interfaces). |
 | Tunnel keepalives work but traffic inside the tunnel stalls | [Disable TX checksum offload on the tunnel device at both ends](#udp-tunnel-encapsulation). |
-| In-kernel WireGuard can't complete a handshake even with TX offload disabled | [Check the checksum backend](#in-kernel-wireguard). |
+
+## Transmit checksums
+
+Mimic installs one `matchall` filter on TC egress. Only packets converted by the BPF action continue to [`csum tcp`](https://github.com/torvalds/linux/blob/v6.1/net/sched/act_csum.c#L204-L251). This action reads the entire segment, computes its TCP checksum in software and clears any pending checksum offload. You can leave TX checksumming enabled on the outgoing interface.
+
+Use `tc -s filter show dev eth0 egress` to inspect both action counters. Mimic passes IPv6 packets with fragment headers (including atomic fragments) or mobility headers through unchanged because the checksum action skips them.
 
 ## UDP segmentation offload
 
-Linux applications can use [`UDP_SEGMENT`](https://man7.org/linux/man-pages/man7/udp.7.html) to send several datagrams in one buffer. Disable UDP segmentation offload (UDP GSO) in the sender, even if you have Mimic's kernel module loaded.
+Linux applications can use [`UDP_SEGMENT`](https://man7.org/linux/man-pages/man7/udp.7.html) to send several datagrams in one buffer. Disable UDP segmentation offload (UDP GSO) in the sender.
 
 - For [quic-go](https://quic-go.net/docs/quic/optimizations/#generic-segmentation-offload-gso), set `QUIC_GO_DISABLE_GSO=true` before starting the application.
 - Upstream [wireguard-go](https://github.com/WireGuard/wireguard-go/blob/b3bc704ef0ee21a36298601a9e1e5ff90377ac52/conn/bind_std.go#L383-L397) enables UDP GSO when available on Linux. It has no configuration option or environment variable to disable it.
@@ -43,15 +48,13 @@ If keepalives work but tunnel traffic stalls ([#50](https://github.com/hack3ric/
 # ethtool -k vxlan0 | grep tx-checksumming
 ```
 
-Check for `tx-checksumming: off`, then retry the transfer. This makes Linux finish the inner checksum before encapsulation. Otherwise Mimic may mistake it for the outer UDP checksum. A pending outer checksum still needs a [checksum backend](checksum-hacks.md).
+Check for `tx-checksumming: off`, then retry the transfer. This makes Linux finish the inner checksum before encapsulation. The TC checksum action only completes the outer TCP checksum.
 
 We tested VXLAN, Geneve, IPIP over FOU/GUE and GRE over FOU/GUE on Linux 6.18 (IPv4).
 
 ## In-kernel WireGuard
 
-Keep [Mimic's kernel module](getting-started.md#kernel-module) loaded for the `kfunc` and `kprobe` builds. The experimental [TC backend](checksum-hacks.md#tc-checksum-action) handles the outer checksum without it.
-
-WireGuard [finishes the inner checksum before encryption](https://github.com/torvalds/linux/blob/7d0a66e4bb9081d75c82ec4957c50034cb0ea449/drivers/net/wireguard/send.c#L196-L199), then [builds a new UDP packet](https://github.com/torvalds/linux/blob/7d0a66e4bb9081d75c82ec4957c50034cb0ea449/drivers/net/wireguard/socket.c#L85-L87). Disabling TX checksum offload on `wg0` has no effect on that outer checksum. Even with TX offload disabled on the outgoing Ethernet interface, the checksum can still be pending when Mimic runs at TC egress.
+WireGuard [finishes the inner checksum before encryption](https://github.com/torvalds/linux/blob/7d0a66e4bb9081d75c82ec4957c50034cb0ea449/drivers/net/wireguard/send.c#L196-L199), then [builds a new UDP packet](https://github.com/torvalds/linux/blob/7d0a66e4bb9081d75c82ec4957c50034cb0ea449/drivers/net/wireguard/socket.c#L85-L87). Mimic computes the outer TCP checksum at egress, so you can leave TX checksum offload enabled on `wg0`.
 
 For userspace WireGuard, see [UDP segmentation offload](#udp-segmentation-offload).
 

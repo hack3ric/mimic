@@ -110,24 +110,6 @@ const struct argp run_argp = {
   .doc = N_("\vSee mimic(1) for detailed usage."),
 };
 
-static int tc_detach_owned(const struct bpf_tc_hook* hook, const struct bpf_tc_opts* attached) {
-  // The handle may have been reused. TC has no atomic compare-and-detach.
-#ifdef MIMIC_CHECKSUM_HACK_tc
-  return tc_csum_detach_owned(hook->ifindex, attached);
-#else
-  struct bpf_tc_opts current = {
-    .sz = sizeof(current), .handle = attached->handle, .priority = attached->priority};
-  int err = bpf_tc_query(hook, &current);
-  if (err == -ENOENT) return 0;
-  try(err);
-  if (current.prog_id != attached->prog_id) return 0;
-
-  // Destroying the shared egress hook would also flush unrelated filters.
-  current.prog_id = 0;
-  return bpf_tc_detach(hook, &current);
-#endif
-}
-
 static inline int tc_hook_create_attach(struct bpf_tc_hook* hook, struct bpf_tc_opts* opts,
                                         const struct bpf_program* prog) {
   // EEXIST causes libbpf_print_fn to log harmless 'libbpf: Kernel error message: Exclusivity flag
@@ -137,12 +119,7 @@ static inline int tc_hook_create_attach(struct bpf_tc_hook* hook, struct bpf_tc_
     ret(retcode, "failed to create TC egress hook: %s", strerror(-retcode));
   }
   opts->prog_fd = bpf_program__fd(prog);
-#ifdef MIMIC_CHECKSUM_HACK_tc
-  retcode = tc_csum_attach(hook->ifindex, opts);
-#else
-  retcode = bpf_tc_attach(hook, opts);
-#endif
-  try(retcode, _("failed to attach to TC egress hook: %s"), strret);
+  try(tc_csum_attach(hook->ifindex, opts), _("failed to attach to TC egress hook: %s"), strret);
   return 0;
 }
 
@@ -252,7 +229,7 @@ static inline int send_ctrl_packet(struct conn_tuple* conn, __be32 flags, __u32 
 }
 
 static int store_packet(struct bpf_map* conns, int update_fd, struct conn_tuple* conn_key,
-                        const char* data, __u16 len, bool l4_csum_partial) {
+                        const char* data, __u16 len) {
   int retcode = 0;
   struct connection conn = {};
   struct packet_buf* new_buf = NULL;
@@ -267,13 +244,12 @@ static int store_packet(struct bpf_map* conns, int update_fd, struct conn_tuple*
 
   // Only this event loop dereferences buffers. If XDP detached this one,
   // its release event cannot run until we finish processing this packet.
-  if (conn.pktbuf)
-    return packet_buf_push((struct packet_buf*)(uintptr_t)conn.pktbuf, data, len, l4_csum_partial);
+  if (conn.pktbuf) return packet_buf_push((struct packet_buf*)(uintptr_t)conn.pktbuf, data, len);
 
   // Avoid allocating even an empty queue while the process budget is exhausted.
   if (!packet_buf_budget_available(len)) return -ENOBUFS;
   new_buf = try2_p(packet_buf_new(conn_key));
-  try2(packet_buf_push(new_buf, data, len, l4_csum_partial));
+  try2(packet_buf_push(new_buf, data, len));
   if (!try2(update_conn(update_fd, conn_key, &conn, CONN_SET_PKTBUF, (__u64)(uintptr_t)new_buf)))
     goto cleanup;
   return 0;
@@ -367,11 +343,10 @@ static int handle_rb_event(void* data_ctx, void* data, size_t data_sz) {
       break;
     case RB_ITEM_STORE_PACKET:
       name = N_("storing packet");
-      log_conn(LOG_DEBUG, conn, _("userspace received packet, udp.len=%u, csum_partial=%d"),
-               item->store_packet.len, item->store_packet.l4_csum_partial);
+      log_conn(LOG_DEBUG, conn, _("userspace received packet, udp.len=%u"), item->store_packet.len);
       if (item->store_packet.len > data_sz - sizeof(*item)) break;
-      ret = store_packet(ctx->conns, ctx->update_fd, conn, (char*)(item + 1),
-                         item->store_packet.len, item->store_packet.l4_csum_partial);
+      ret =
+        store_packet(ctx->conns, ctx->update_fd, conn, (char*)(item + 1), item->store_packet.len);
       if (ret == -ENOBUFS) {
         log_conn(LOG_DEBUG, conn, _("handshake buffer full, dropping packet"));
         return 0;
@@ -503,16 +478,6 @@ static int do_routine(int conns_fd, int update_fd, struct interface iface, __u64
   _get_id(map, map, _name, _("failed to get fd of map '%s': %s"), \
           _("failed to get info of map '%s': %s"))
 
-#ifndef MIMIC_CHECKSUM_HACK_tc
-static inline bool is_kmod_loaded() {
-  FILE* modules raii(fclosep) = fopen("/proc/modules", "r");
-  char buf[256];
-  while (fgets(buf, sizeof(buf), modules))
-    if (strncmp("mimic ", buf, 6) == 0) return true;
-  return false;
-}
-#endif
-
 static inline int terminate_all_conns(int mimic_conns_fd, struct interface iface) {
   if (mimic_conns_fd < 0) return 0;
   struct conn_tuple key;
@@ -599,16 +564,6 @@ static inline int run_bpf(struct run_args* args, const struct run_args* base, in
 
   skel = try2_p(mimic_bpf__open(), _("failed to open BPF program: %s"), strret);
 
-#ifdef MIMIC_CHECKSUM_HACK_kprobe
-  if (!is_kmod_loaded()) {
-    log_warn(_("Mimic kernel module not loaded, kprobe checksum hack not applied"));
-    log_warn(_("if traffic flowing through Mimic does not work properly, make sure "
-               "%sCONFIG_KRETPROBE%s is enabled in kernel and load the module"),
-             BOLD, RESET);
-    // TODO: disable checksum hack
-  }
-#endif
-
   skel->bss->log_verbosity = log_get_verbosity();
   skel->bss->link_type = args->link_type;
 
@@ -621,15 +576,8 @@ static inline int run_bpf(struct run_args* args, const struct run_args* base, in
     xdp_ingress = try2_p(lib.xdp_program__from_bpf_obj(skel->obj, "xdp.frags"),
                          _("failed to create XDP program: %s"), strret);
     // libxdp loads the BPF object when attaching.
-    retcode = lib.xdp_program__attach(xdp_ingress, ifindex, xdp_mode, 0);
-    if (retcode < 0) {
-      log_error(_("failed to attach XDP program: %s"), strerror(-retcode));
-#ifdef MIMIC_CHECKSUM_HACK_kfunc
-      if (retcode == -EINVAL && !is_kmod_loaded())
-        log_error(_("hint: is the Mimic kernel module loaded?"));
-#endif
-      cleanup(retcode);
-    }
+    try2(lib.xdp_program__attach(xdp_ingress, ifindex, xdp_mode, 0),
+         _("failed to attach XDP program: %s"), strret);
     xdp_attached = true;
 
     // libxdp bypasses the skeleton loader, so older libbpf versions leave
@@ -643,15 +591,7 @@ static inline int run_bpf(struct run_args* args, const struct run_args* base, in
   } else
 #endif
   {
-    retcode = mimic_bpf__load(skel);
-    if (retcode < 0) {
-      log_error(_("failed to load BPF program: %s"), strerror(-retcode));
-#ifdef MIMIC_CHECKSUM_HACK_kfunc
-      if (retcode == -EINVAL && !is_kmod_loaded())
-        log_error(_("hint: is the Mimic kernel module loaded?"));
-#endif
-      cleanup(retcode);
-    }
+    try2(mimic_bpf__load(skel), _("failed to load BPF program: %s"), strret);
     try2(bpf_xdp_attach(ifindex, bpf_program__fd(skel->progs.ingress_handler),
                         args->xdp_mode | XDP_FLAGS_UPDATE_IF_NOEXIST, NULL),
          _("failed to attach XDP program: %s"), strret);
@@ -812,7 +752,7 @@ cleanup:
   reload_destroy(&job);
   terminate_all_conns(mimic_conns_fd, iface);
   if (tc_attached) {
-    int err = tc_detach_owned(&tc_hook_egress, &tc_opts_egress);
+    int err = tc_csum_detach_owned(ifindex, &tc_opts_egress);
     if (err < 0) log_warn(_("failed to detach TC egress program: %s"), strerror(-err));
   }
 #ifdef MIMIC_USE_LIBXDP
