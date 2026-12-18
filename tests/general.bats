@@ -7,14 +7,22 @@ load traffic
 setup_file() {
   [ "$UID" -eq 0 ] || skip
   switch_env_setup --no-offload
+  # Exercise pending and completed UDP checksums in the same capture.
+  if [ "${MIMIC_TEST_CHECKSUM_HACK:-}" = tc ]; then
+    ip netns exec "${netns[0]}" ethtool -K "${veth[0]}" tx on
+  fi
   sleep $((2 * SLEEP_MULTIPLIER))
   start_capture "$br" general.pcapng
 }
 
 teardown_file() {
   local status=0
-  # Wireshark expert errors in the checksum group.
-  check_captures '_ws.expert.severity == 8388608 && _ws.expert.group == 16777216' 0 || status=1
+  local filter='_ws.expert.severity == 8388608 && _ws.expert.group == 16777216'
+  if [ "${MIMIC_TEST_CHECKSUM_HACK:-}" = tc ]; then
+    # Both TX modes must produce complete TCP checksums. Buffered UDP must stay off the wire.
+    filter="($filter) || udp || (tcp && !(tcp.checksum.status == 1))"
+  fi
+  check_captures "$filter" 0 || status=1
   switch_env_cleanup
   return "$status"
 }

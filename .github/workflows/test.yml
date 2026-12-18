@@ -33,6 +33,9 @@ jobs:
           - flags: CHECKSUM_HACK=kprobe STRIP_BTF_EXT=1
             args: ""
             desc: kprobe-strip-btf-ext
+          - flags: CHECKSUM_HACK=tc
+            args: ""
+            desc: tc
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -67,14 +70,20 @@ jobs:
           type -a bpftool
           bpftool version
       - name: Build & Test
+        env:
+          BUILD_KMOD: ${{ !contains(matrix.flags.flags, 'CHECKSUM_HACK=tc') }}
         run: |
           export BPF_CC=clang-15
           export BPFTOOL=bpftool
-          sudo cp /sys/kernel/btf/vmlinux /lib/modules/$(uname -r)/build
+          if [[ "$BUILD_KMOD" == true ]]; then
+            sudo cp /sys/kernel/btf/vmlinux /lib/modules/$(uname -r)/build
+          fi
           make -j ${{ matrix.flags.flags }}
           sudo nft delete table filter  # Docker's nftables rule drops IPv4 packets in tests
           sudo nft list ruleset
-          sudo insmod out/mimic.ko
+          if [[ "$BUILD_KMOD" == true ]]; then
+            sudo insmod out/mimic.ko
+          fi
           sudo -E env MIMIC_TEST_EXTRA_ARGS="${{ matrix.flags.args }}" make test ${{ matrix.flags.flags }}
       - name: Upload captured packets
         uses: actions/upload-artifact@v7
