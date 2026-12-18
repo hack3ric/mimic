@@ -1,8 +1,6 @@
 #!/bin/sh
 set -e
 
-echo 1 > /proc/sys/net/core/bpf_jit_enable
-mkdir -p out/
-ln -s /usr/sbin/mimic out/mimic
-modprobe mimic
+make test-helpers
+install -m 755 /usr/sbin/mimic out/mimic
 bats tests/

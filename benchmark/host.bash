@@ -59,7 +59,7 @@ prepare() {
   for scenario; do
     case $scenario in
       direct) continue ;;
-      mimic) tools+=(clang bpftool make insmod rmmod) ;;
+      mimic) tools+=(clang bpftool make) ;;
       udp2raw) tools+=(udp2raw nft) ;;
       phantun)
         tools+=("phantun_$role" nft)
@@ -94,14 +94,11 @@ prepare() {
     wg pubkey <private >public
   fi
   if [[ " $* " == *" mimic "* ]]; then
-    [[ ! -d /sys/module/mimic ]] || die "mimic module already loaded"
     clang --version
     cc --version
     bpftool version
-    make -j2 build MODE=release CHECKSUM_HACK=kfunc BPFTOOL=bpftool >build.log 2>&1
-    sha256sum out/mimic out/mimic.ko
-    insmod out/mimic.ko
-    touch have-module
+    make -j2 build MODE=release BPFTOOL=bpftool >build.log 2>&1
+    sha256sum out/mimic
     out/mimic run "$dev" --check
   fi
 }
@@ -196,7 +193,6 @@ case $action in
   cleanup) cleanup ;;
   finish)
     cleanup
-    if [[ -f have-module ]]; then rmmod mimic; fi
     for log in *.log; do if [[ -f $log ]]; then cat "$log"; fi; done
     [[ $PWD == /tmp/mimic-bench.* ]] || exit 1
     rm -r -- "$PWD"

@@ -18,22 +18,12 @@
 
 #define TEST_PKTBUF 1234
 
-#ifdef MIMIC_CHECKSUM_HACK_tc
-#define TX_CONVERTED TC_ACT_PIPE
-#define TX_CONSUMED ((__u32)TC_ACT_UNSPEC)
-#else
-#define TX_CONVERTED TC_ACT_OK
-#define TX_CONSUMED TC_ACT_STOLEN
-#endif
-
 static void check_tcp_segment(__u16* segment, size_t len, __u32 addrs) {
   __u32 pseudo = addrs + IPPROTO_TCP + len;
-#ifdef MIMIC_CHECKSUM_HACK_tc
   // BPF_PROG_TEST_RUN stops before act_csum. Complete the segment for the XDP round trip.
   __u16* check = &segment[offsetof(struct tcphdr, check) / sizeof(*segment)];
   assert(*check == 0);
   *check = htons(csum_fold(pseudo + calc_csum(segment, len)));
-#endif
   assert(csum_fold(pseudo + calc_csum(segment, len)) == 0);
 }
 
@@ -102,7 +92,7 @@ static void test_ipv4_fragments(struct mimic_bpf* skel, const struct conn_tuple*
     LIBBPF_OPTS(bpf_test_run_opts, opts, .data_in = &pkt, .data_size_in = sizeof(pkt),
                 .data_out = output, .data_size_out = sizeof(output));
     assert(bpf_prog_test_run_opts(prog, &opts) == 0);
-    assert(opts.retval == (ingress ? XDP_PASS : frag_off[i] == IP_DF ? TX_CONVERTED : TC_ACT_OK));
+    assert(opts.retval == (ingress ? XDP_PASS : frag_off[i] == IP_DF ? TC_ACT_PIPE : TC_ACT_OK));
     if (frag_off[i] == IP_DF) {
       assert(output[offsetof(typeof(pkt), ip.protocol)] == (ingress ? IPPROTO_UDP : IPPROTO_TCP));
       continue;
@@ -195,7 +185,7 @@ static void test_ipv4_disabled_checksum(struct mimic_bpf* skel, const struct con
     LIBBPF_OPTS(bpf_test_run_opts, opts, .data_in = &pkt, .data_size_in = ip_end + udp_len,
                 .data_out = &output, .data_size_out = sizeof(output));
     assert(bpf_prog_test_run_opts(bpf_program__fd(skel->progs.egress_handler), &opts) == 0);
-    assert(opts.retval == TX_CONVERTED && opts.data_size_out == ip_end + tcp_len);
+    assert(opts.retval == TC_ACT_PIPE && opts.data_size_out == ip_end + tcp_len);
     assert(output.headers[offsetof(typeof(pkt), ip.protocol)] == IPPROTO_TCP);
     check_tcp_segment(output.segment, tcp_len, addrs);
   }
@@ -266,7 +256,7 @@ static void test_ipv6_extensions(struct mimic_bpf* skel, int whitelist_fd, size_
     conn.peer_window = data_len - 1;
     assert(bpf_map_update_elem(fd, &key, &conn, BPF_ANY) == 0);
     assert(bpf_prog_test_run_opts(bpf_program__fd(skel->progs.egress_handler), &tx) == 0);
-    assert(tx.retval == TX_CONSUMED);
+    assert(tx.retval == (__u32)TC_ACT_UNSPEC);
     assert(bpf_map_lookup_elem_flags(fd, &key, &sent, BPF_F_LOCK) == 0);
     assert(sent.seq == data_seq && sent.peer_window == conn.peer_window);
     conn.peer_window = INIT_WINDOW;
@@ -275,7 +265,7 @@ static void test_ipv6_extensions(struct mimic_bpf* skel, int whitelist_fd, size_
 
   assert(bpf_map_update_elem(fd, &key, &conn, BPF_ANY) == 0);
   assert(bpf_prog_test_run_opts(bpf_program__fd(skel->progs.egress_handler), &tx) == 0);
-  assert(tx.retval == TX_CONVERTED && tx.data_size_out == sizeof(wire.hdr) + tcp_len);
+  assert(tx.retval == TC_ACT_PIPE && tx.data_size_out == sizeof(wire.hdr) + tcp_len);
   assert(ntohl(wire.tcp.seq) == data_seq);
   assert(bpf_map_lookup_elem_flags(fd, &key, &sent, BPF_F_LOCK) == 0);
   assert(sent.seq == data_seq + data_len && sent.peer_window == conn.peer_window - data_len);
@@ -298,7 +288,6 @@ static void test_ipv6_extensions(struct mimic_bpf* skel, int whitelist_fd, size_
   assert(conn.ack_seq == data_seq + data_len);
   if (padding) return;
 
-#ifdef MIMIC_CHECKSUM_HACK_tc
   // act_csum skips atomic fragments and mobility headers, even with a complete UDP payload.
   const __u8 skipped[] = {IPPROTO_FRAGMENT, IPPROTO_MH};
   for (size_t i = 0; i < sizeof_array(skipped); i++) {
@@ -308,7 +297,6 @@ static void test_ipv6_extensions(struct mimic_bpf* skel, int whitelist_fd, size_
     assert(tx.retval == TC_ACT_OK && tx.data_size_out == input_len);
     assert(memcmp(&input, &wire, input_len) == 0);
   }
-#endif
   // A fragment with more data to come cannot be translated in isolation.
   input.hdr.ip.nexthdr = IPPROTO_FRAGMENT;
   input.hdr.hop[3] = 1;

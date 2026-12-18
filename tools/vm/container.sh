@@ -47,8 +47,7 @@ cli)
   cd "$workspace"
 
   name="mimic-clang-$compiler"
-  make -j"$jobs" build-cli BPF_CC="clang-$compiler" BPFTOOL=bpftool \
-    USE_LIBXDP=1 CHECKSUM_HACK=kfunc
+  make -j"$jobs" build-cli BPF_CC="clang-$compiler" BPFTOOL=bpftool USE_LIBXDP=1
 
   mkdir -p /output/vm-binaries
   cp out/mimic "/output/vm-binaries/$name"
@@ -80,12 +79,14 @@ kernel)
   test "$(git -C "$entry/tree" rev-parse HEAD)" = "$revision"
 
   jq --arg kernel "$kernel" --arg jobs "-j$jobs" \
-    '.kernels |= map(select(.name == $kernel) | .extra_make_args = [.extra_make_args[]?, $jobs])' \
+    '.kernels |= map(select(.name == $kernel) |
+      .extra_make_args = [.extra_make_args[]?, $jobs] |
+      .opts += [["--enable", "CONFIG_NET_SCH_INGRESS"], ["--enable", "CONFIG_NET_CLS_MATCHALL"],
+                ["--enable", "CONFIG_NET_ACT_BPF"], ["--enable", "CONFIG_NET_ACT_CSUM"]])' \
     "$metadata" > "$entry/lvh/kernels.json"
   ln -s "$entry/tree" "$entry/lvh/kernels/$kernel"
 
   lvh kernels --dir "$entry/lvh" build "$kernel"
-  make -C "$entry/tree/tools/bpf/resolve_btfids" -j"$jobs"
 
   cp "$entry/tree"/tar-install/boot/vmlinuz-* "$entry/vmlinuz"
   cp -a "$entry/tree/tar-install/lib/modules" "$entry/modules"
@@ -96,19 +97,8 @@ kernel)
   make -s -C "$entry/tree" kernelrelease > "$entry/release"
   cp "$entry/tree/.config" "$entry/config"
 
-  # Keep the prepared tree and BTF for external modules, without duplicate packages/objects.
-  rm -rf "$entry/tree/tar-install" "$entry/lvh"
-  find "$entry/tree" -type f \( -name '*.o' -o -name '*.tar' \) -delete
+  rm -rf "$entry/tree" "$entry/lvh"
   touch "$entry/ready"
-  ;;
-module)
-  workspace=$2
-  entry=$3
-  destination=$4
-  jobs=$5
-
-  make -C "$workspace/kmod" -j"$jobs" SYSTEM_BUILD_DIR="$entry/tree" CHECKSUM_HACK=kfunc
-  cp "$workspace/kmod/mimic.ko" "$destination"
   ;;
 *)
   echo "Unknown container command: $1" >&2

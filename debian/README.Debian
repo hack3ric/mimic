@@ -2,16 +2,13 @@
 
 ## Differences with Upstream Packaging
 
-Mimic consists of userspace CLI, eBPF packet filter, and kernel module. It is
-the most convenient way to distribute them as Linux distro packages, which
-Mimic does for Debian in both upstream and in official repository, with the
-latter having suffix `+ds` indicating removal of upstream debian/ directory
-from its orig tarball.
+The upstream and official Debian packages both ship the CLI and eBPF
+programs. The official package uses the suffix '+ds' because its orig
+tarball excludes the upstream debian/ directory.
 
-The two Mimic Debian packages share most of their content, but there are
-differences:
+The packaging differs in three places.
 
-- d/changelog is complete separate from each other
+- d/changelog is maintained separately
 - d/control's `Vcs-*` field is different: upstream one points to upstream
   directly, while Debian's official one should point to
   https://salsa.debian.org/hacker/mimic (currently)

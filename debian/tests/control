@@ -1,7 +1,6 @@
 Tests: integration-tests
 Depends: @,
- linux-image-generic,
- linux-headers-generic,
+ @builddeps@,
  bats,
  conntrack,
  ethtool,

@@ -1,7 +1,6 @@
 [Unit]
 Description = Start Mimic on %i
 After = network.target
-Requires = modprobe@mimic.service
 
 [Service]
 Type = notify

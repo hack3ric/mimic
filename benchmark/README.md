@@ -32,7 +32,7 @@ using [config.example](config.example) as a template.
 Use two dedicated Linux hosts with key-based SSH, root or passwordless sudo,
 and an IPv4 link with MTU 1500. Install the tools for your selected scenarios
 (see [provision.bash](provision.bash) and [Mimic build dependencies](../docs/building.md)).
-Leave the Mimic module unloaded. Phantun requires IPv4 forwarding on both hosts.
+Phantun requires IPv4 forwarding on both hosts.
 
 ```bash
 cp benchmark/config.example benchmark/config

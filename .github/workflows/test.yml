@@ -14,35 +14,32 @@ on:
 
 jobs:
   test:
-    name: Run tests with ${{ matrix.flags.flags }} ${{ matrix.flags.args }}
+    name: Run tests with ${{ matrix.flags.desc }}
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     strategy:
       fail-fast: false
       matrix:
         arch: [amd64] # TODO: arm64 (bpftool not working)
         flags:
-          - flags: CHECKSUM_HACK=kfunc
+          - flags: ""
             args: ""
-            desc: kfunc
-          - flags: CHECKSUM_HACK=kfunc USE_LIBXDP=0
+            desc: default
+          - flags: USE_LIBXDP=0
             args: ""
-            desc: kfunc-no-libxdp
-          - flags: CHECKSUM_HACK=kfunc USE_LIBXDP=1
+            desc: no-libxdp
+          - flags: USE_LIBXDP=1
             args: --use-libxdp
-            desc: kfunc-libxdp-use-libxdp
-          - flags: CHECKSUM_HACK=kprobe STRIP_BTF_EXT=1
+            desc: libxdp
+          - flags: NO_CORE=1
             args: ""
-            desc: kprobe-strip-btf-ext
-          - flags: CHECKSUM_HACK=tc
-            args: ""
-            desc: tc
+            desc: no-core
     steps:
       - name: Checkout
         uses: actions/checkout@v6
       - name: Install dependencies
         run: |
           sudo apt update
-          sudo apt install python3 clang-15 llvm pahole \
+          sudo apt install python3 clang-15 llvm \
             linux-tools-common libbpf-dev libelf-dev libxdp-dev \
             bats conntrack ethtool iperf3 jq socat tshark wireguard-tools
       - name: Install bpftool
@@ -70,20 +67,12 @@ jobs:
           type -a bpftool
           bpftool version
       - name: Build & Test
-        env:
-          BUILD_KMOD: ${{ !contains(matrix.flags.flags, 'CHECKSUM_HACK=tc') }}
         run: |
           export BPF_CC=clang-15
           export BPFTOOL=bpftool
-          if [[ "$BUILD_KMOD" == true ]]; then
-            sudo cp /sys/kernel/btf/vmlinux /lib/modules/$(uname -r)/build
-          fi
           make -j ${{ matrix.flags.flags }}
           sudo nft delete table filter  # Docker's nftables rule drops IPv4 packets in tests
           sudo nft list ruleset
-          if [[ "$BUILD_KMOD" == true ]]; then
-            sudo insmod out/mimic.ko
-          fi
           sudo -E env MIMIC_TEST_EXTRA_ARGS="${{ matrix.flags.args }}" make test ${{ matrix.flags.flags }}
       - name: Upload captured packets
         uses: actions/upload-artifact@v7

@@ -11,8 +11,6 @@ test "$(uname -r)" = "$(cat "$kernel_dir/release")"
 
 cp -a "$kernel_dir/modules/." /lib/modules/
 depmod -a
-modprobe sch_ingress
-insmod mimic.ko
 ip link set lo up
 
 printf 'binary\texit_status\n' > results.tsv

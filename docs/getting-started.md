@@ -2,11 +2,16 @@
 
 ## Platform Support
 
-To run Mimic, you need a fairly recent Linux kernel (>= 6.1, due to usage of [dynptrs](https://lwn.net/Articles/910873/)), compiled with basic BPF support. For more detail, see [checksum hacks](checksum-hacks.md#platform-support).
+Mimic requires Linux 6.1 or later for BPF [dynptrs](https://lwn.net/Articles/910873/). The kernel must support BPF, XDP and these Traffic Control (TC) features.
 
-You will not need to worry too much about it; most desktop and server Linux distros enable these configurations by default and should work out of the box.
+| TC feature | Kernel option |
+| --- | --- |
+| `clsact` queueing discipline | `CONFIG_NET_SCH_INGRESS` |
+| `matchall` classifier | `CONFIG_NET_CLS_MATCHALL` |
+| BPF action | `CONFIG_NET_ACT_BPF` |
+| Checksum action | `CONFIG_NET_ACT_CSUM` |
 
-OpenWrt support is on the way, though one might need to build the entire image; see [here](openwrt.md).
+Run `sudo mimic run lo --check` to verify that Mimic can attach both programs on loopback. See [OpenWrt support](openwrt.md) for custom images.
 
 ## Running Mimic
 
@@ -16,9 +21,9 @@ If datagrams arrive merged, throughput drops during bursts, or tunnel traffic st
 
 ### Systemd
 
-Mimic ships systemd service in distro packages. It takes care of a lot of things such as loading [kernel module](#kernel-module) and running Mimic as a service.
+Distribution packages include a systemd service for each interface.
 
-To use it, first create a configuration for an interface at `/etc/mimic/<interface>.conf`. See [`/usr/share/doc/mimic/eth0.conf.example`](../install/eth0.conf) for example configuration.
+Create `/etc/mimic/<interface>.conf` using [`/usr/share/doc/mimic/eth0.conf.example`](../install/eth0.conf) as a starting point.
 
 Then simply start the per-interface service, `eth0` in the following example:
 
@@ -37,30 +42,6 @@ After editing the file, reload the running service and check the journal for the
 The reload command returns once it sends SIGHUP. Mimic keeps the current configuration if the new file cannot be read or applied. A valid empty file clears all file-defined filters. Connections that lose their last matching filter close.
 
 Restart the service to change `link_type`, `xdp_mode` or `use_libxdp`. See [Reloading configuration](mimic.1.md#reloading-configuration) for details.
-
-### Kernel Module
-
-*If you plan to use the [systemd service](#systemd), skip these steps.*
-
-Skip this step if you built the experimental [TC checksum backend](checksum-hacks.md#tc-checksum-action).
-
-Mimic's kernel module provides lower-level access of network packets for eBPF programs. If you use packaged version of Mimic, DKMS should compile it against current kernel automatically:
-
-```console
-# modprobe mimic
-```
-
-Optionally, load Mimic kernel module at startup:
-
-```console
-# echo 'mimic' > /etc/modules-load.d/mimic.conf
-```
-
-If you are building from source, load the compiled kernel module manually:
-
-```console
-# insmod out/mimic.ko
-```
 
 ### Command Usage
 

@@ -139,7 +139,7 @@ static void test_retire_unmatched(void) {
   struct handle_rb_event_ctx ctx = {.active = &active};
   struct conn_tuple key = {.local_port = 1};
   struct packet_buf* buf = packet_buf_new(&key);
-  assert(buf && packet_buf_push(buf, packet, sizeof(packet), false) == 0);
+  assert(buf && packet_buf_push(buf, packet, sizeof(packet)) == 0);
   map_conns[0] = (struct connection){.pktbuf = (__u64)(uintptr_t)buf};
   map_conns[1] = (struct connection){.state = CONN_ESTABLISHED};
   present[0] = present[1] = true;
@@ -152,7 +152,7 @@ static void test_retire_unmatched(void) {
 
   // A queued consume event owns a detached buffer after the map entry is gone.
   buf = packet_buf_new(&key);
-  assert(buf && packet_buf_push(buf, packet, sizeof(packet), false) == 0);
+  assert(buf && packet_buf_push(buf, packet, sizeof(packet)) == 0);
   struct rb_item item = {.type = RB_ITEM_CONSUME_PKTBUF, .pktbuf = (__u64)(uintptr_t)buf};
   assert(handle_rb_event(&ctx, &item, sizeof(item)) == 0 && allocations == 0);
   item = (struct rb_item){.type = RB_ITEM_SEND_OPTIONS, .send_options.conn = key};
@@ -165,15 +165,18 @@ static void test_packet_allocations(void) {
   struct conn_tuple key = {};
   struct packet_buf* buf = packet_buf_new(&key);
   assert(buf);
+  assert(packet_buf_push(buf, packet, sizeof(packet) - 1) == -EINVAL);
   // Fail the packet, payload, and queue node allocations in turn.
   for (int i = 0; i < 3; i++) {
     fail_after = i;
-    assert(packet_buf_push(buf, packet, sizeof(packet), false) == -ENOMEM);
+    assert(packet_buf_push(buf, packet, sizeof(packet)) == -ENOMEM);
     assert(buf->size == 0 && buf->queue.len == 0);
     assert(allocations == 1);
   }
-  assert(packet_buf_push(buf, packet, sizeof(packet), false) == 0);
+  assert(packet_buf_push(buf, packet, sizeof(packet)) == 0);
   assert(buf->size == sizeof(packet) && buf->queue.len == 1);
+  struct packet* queued = buf->queue.head->data;
+  assert(csum_fold(calc_csum(queued->data, queued->len)) == 0);
   packet_buf_free(buf);
   assert(allocations == 0);
 }
@@ -195,14 +198,14 @@ static void test_packet_limits(size_t len) {
       // With one datagram's worth of space left, reject a one-byte overrun
       // and then accept an exact fit.
       if (buf->size + len == PACKET_BUF_MAX_BYTES)
-        assert(packet_buf_push(buf, data, len + 1, false) == -ENOBUFS);
-      assert(packet_buf_push(buf, data, len, false) == 0);
+        assert(packet_buf_push(buf, data, len + 1) == -ENOBUFS);
+      assert(packet_buf_push(buf, data, len) == 0);
     }
 
     // Reject before allocation and keep the existing queue intact.
     struct queue_node* head = buf->queue.head;
     fail_after = 0;
-    assert(packet_buf_push(buf, packet, sizeof(packet), false) == -ENOBUFS);
+    assert(packet_buf_push(buf, packet, sizeof(packet)) == -ENOBUFS);
     assert(fail_after == 0 && buf->queue.head == head);
     fail_after = -1;
     assert(buf->queue.len == count && buf->size == count * len);
@@ -214,11 +217,11 @@ static void test_packet_limits(size_t len) {
   map_conns[0] = (struct connection){.state = CONN_SYN_SENT};
   size_t before = allocations;
   fail_after = 0;
-  assert(store_packet(NULL, 0, &key, packet, sizeof(packet), false) == -ENOBUFS);
+  assert(store_packet(NULL, 0, &key, packet, sizeof(packet)) == -ENOBUFS);
   assert(fail_after == 0 && !map_conns[0].pktbuf && allocations == before);
   fail_after = -1;
   packet_buf_drain(bufs[0]);
-  assert(store_packet(NULL, 0, &key, data, len, false) == 0);
+  assert(store_packet(NULL, 0, &key, data, len) == 0);
   packet_buf_free((struct packet_buf*)(uintptr_t)map_conns[0].pktbuf);
   map_conns[0].pktbuf = 0;
   present[0] = false;
@@ -233,27 +236,27 @@ static void test_store_packet(void) {
   // Include allocation of a new buffer and failure to publish it to the map.
   for (int i = 0; i < 4; i++) {
     fail_after = i;
-    assert(store_packet(NULL, 0, &key, packet, sizeof(packet), false) == -ENOMEM);
+    assert(store_packet(NULL, 0, &key, packet, sizeof(packet)) == -ENOMEM);
     assert(!map_conns[0].pktbuf && allocations == 0);
   }
   update_error = -EIO;
-  assert(store_packet(NULL, 0, &key, packet, sizeof(packet), false) == -EIO);
+  assert(store_packet(NULL, 0, &key, packet, sizeof(packet)) == -EIO);
   assert(!map_conns[0].pktbuf && allocations == 0);
   update_error = -ENOENT;
-  assert(store_packet(NULL, 0, &key, packet, sizeof(packet), false) == 0);
+  assert(store_packet(NULL, 0, &key, packet, sizeof(packet)) == 0);
   assert(!map_conns[0].pktbuf && allocations == 0);
   update_error = 0;
-  assert(store_packet(NULL, 0, &key, packet, sizeof(packet), false) == 0);
+  assert(store_packet(NULL, 0, &key, packet, sizeof(packet)) == 0);
   struct packet_buf* buf = (void*)(uintptr_t)map_conns[0].pktbuf;
   unsigned int prior_updates = updates;
   for (int i = 0; i < 3; i++) {
     fail_after = i;
-    assert(store_packet(NULL, 0, &key, packet, sizeof(packet), false) == -ENOMEM);
+    assert(store_packet(NULL, 0, &key, packet, sizeof(packet)) == -ENOMEM);
     assert((void*)(uintptr_t)map_conns[0].pktbuf == buf);
     assert(buf->queue.len == 1 && buf->size == sizeof(packet));
     assert(allocations == 4);
   }
-  assert(store_packet(NULL, 0, &key, packet, sizeof(packet), false) == 0);
+  assert(store_packet(NULL, 0, &key, packet, sizeof(packet)) == 0);
   assert(buf->queue.len == 2 && updates == prior_updates);
   packet_buf_free(buf);
   map_conns[0].pktbuf = 0;
@@ -282,11 +285,11 @@ static void test_timeout_ownership(void) {
 
   // An ACK during first-buffer publication must not restore SYN_SENT.
   ack_before_update = true;
-  assert(store_packet(NULL, 0, &key, packet, sizeof(packet), false) == 0);
+  assert(store_packet(NULL, 0, &key, packet, sizeof(packet)) == 0);
   assert(map_conns[0].state == CONN_ESTABLISHED && !map_conns[0].pktbuf && allocations == 0);
 
   map_conns[0].state = CONN_SYN_SENT;
-  assert(store_packet(NULL, 0, &key, packet, sizeof(packet), false) == 0);
+  assert(store_packet(NULL, 0, &key, packet, sizeof(packet)) == 0);
   struct rb_item pending = {.type = RB_ITEM_CONSUME_PKTBUF, .pktbuf = map_conns[0].pktbuf};
   update_error = -EIO;
   assert(do_routine(0, 0, loopback, SECOND) == -EIO);
@@ -303,7 +306,7 @@ static void test_timeout_ownership(void) {
 
   // An uncontested timeout releases the buffer and resets exactly once.
   map_conns[0].state = CONN_SYN_SENT;
-  assert(store_packet(NULL, 0, &key, packet, sizeof(packet), false) == 0);
+  assert(store_packet(NULL, 0, &key, packet, sizeof(packet)) == 0);
   assert(do_routine(0, 0, loopback, SECOND) == 0);
   assert(map_conns[0].state == CONN_IDLE && !map_conns[0].pktbuf);
   assert(allocations == 0 && sends == 1);

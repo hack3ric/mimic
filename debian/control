@@ -4,7 +4,6 @@ Priority: optional
 Maintainer: Eric Long <i@hack3r.moe>
 Build-Depends:
  debhelper-compat (= 13),
- dh-sequence-dkms,
  dh-sequence-dlopenlibdeps,
  dh-exec,
  clang,
@@ -19,14 +18,13 @@ Homepage: https://github.com/hack3ric/mimic
 Rules-Requires-Root: no
 Vcs-Git: https://github.com/hack3ric/mimic.git
 Vcs-Browser: https://github.com/hack3ric/mimic
-Testsuite: autopkgtest-pkg-dkms
+Testsuite: autopkgtest
 
 Package: mimic
 Architecture: amd64 arm64 riscv64 ppc64el s390x
 Depends:
  ${misc:Depends},
- ${shlibs:Depends},
- mimic-modules (= ${binary:Version})
+ ${shlibs:Depends}
 Recommends: ${dlopen:Recommends}
 Suggests: ${dlopen:Suggests}
 Description: eBPF UDP -> TCP obfuscator
@@ -37,36 +35,3 @@ Description: eBPF UDP -> TCP obfuscator
  projects, such as udp2raw or Phantun.
  .
  This package contains the Mimic CLI and eBPF packet handler.
-
-Package: mimic-dkms
-Section: kernel
-Architecture: amd64 arm64 riscv64 ppc64el s390x
-Provides: mimic-modules (= ${binary:Version})
-Conflicts: mimic-modules
-Depends:
- ${misc:Depends},
- ${shlibs:Depends},
-Recommends:
- pahole,
- bubblewrap,
- xz-utils,
- lz4,
- zstd,
- bzip2,
- lzma,
- lzop,
-Description: eBPF UDP -> TCP obfuscator (DKMS kernel module)
- Mimic is an experimental UDP to TCP obfuscator designed to bypass UDP
- QoS and port blocking. Based on eBPF, it directly mangles data inside
- Traffic Control (TC) subsystem in the kernel space and restores data
- using XDP, achieving remarkably high performance compared to other
- projects, such as udp2raw or Phantun.
- .
- This package uses DKMS to automatically build kernel module against
- current kernel.
- .
- Mimic works out-of-the-box with Debian kernel shipped in trixie (and
- versions above) without mimic-dkms' Recommends. Older or third-party
- kernels are supported with best effort and with Recommends, but your
- milage may vary. Linux version less than (exclusive) 6.1 and s390x
- with non-official kernels are not supported at all.

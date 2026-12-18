@@ -111,7 +111,7 @@ struct packet {
 
 bool packet_buf_budget_available(size_t len);
 struct packet_buf* packet_buf_new(struct conn_tuple* conn);
-int packet_buf_push(struct packet_buf* buf, const char* data, size_t len, bool l4_csum_partial);
+int packet_buf_push(struct packet_buf* buf, const char* data, size_t len);
 int packet_buf_consume(struct packet_buf* buf, int ifindex, bool* consumed);
 void packet_buf_drain(struct packet_buf* buf);
 void packet_buf_free(struct packet_buf* buf);

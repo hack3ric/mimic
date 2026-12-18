@@ -41,11 +41,7 @@ extern struct mimic_rb_map {
 
 // act_bpf maps UNSPEC to its configured default (STOLEN). Returning STOLEN
 // directly would fall through to another classifier and leak the original UDP packet.
-#ifdef MIMIC_CHECKSUM_HACK_tc
 #define MIMIC_CONSUME TC_ACT_UNSPEC
-#else
-#define MIMIC_CONSUME TC_ACT_STOLEN
-#endif
 
 #define IPV4_CSUM_OFF (offsetof(struct iphdr, check))
 #define TCP_UDP_HEADER_DIFF (sizeof(struct tcphdr) - sizeof(struct udphdr))
@@ -135,7 +131,7 @@ static inline void log_destroy(struct conn_tuple* conn, enum destroy_type type, 
 }
 
 int send_ctrl_packet(struct conn_tuple* conn, __be32 flags, __u32 seq, __u32 ack_seq, __u32 window);
-int store_packet(struct __sk_buff* skb, __u32 pkt_off, struct conn_tuple* key, int ip_summed);
+int store_packet(struct __sk_buff* skb, __u32 pkt_off, struct conn_tuple* key);
 // Reserve before taking ownership of conn->pktbuf, so a full ring cannot lose it.
 static __always_inline struct rb_item* reserve_pktbuf(struct connection* conn) {
   return conn->pktbuf ? bpf_ringbuf_reserve(&mimic_rb, sizeof(struct rb_item), 0) : NULL;

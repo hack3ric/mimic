@@ -297,9 +297,7 @@ snapshot() {
 
   mkdir -p "$destination"
   rsync -a --delete --delete-excluded --exclude=.git --exclude=.cache --exclude=out \
-    --exclude='*.o' --exclude='*.ko' --exclude='*.cmd' --exclude='*.mod*' \
-    --exclude=Module.symvers --exclude=modules.order --exclude=src/bpf_skel.h \
-    --exclude=bpf/vmlinux/system.h --exclude=kmod/overlay \
+    --exclude='*.o' --exclude=src/bpf_skel.h --exclude=bpf/vmlinux/system.h \
     "$repo/" "$destination/"
 }
 
@@ -389,10 +387,6 @@ run_dir="$output/vm/$run_id"
 mkdir -p "$run_dir/bin"
 printf '%s\n' "$resolved" > "$run_dir/environment.json"
 
-snapshot "$cache/build/module-$kernel_key"
-container module "/work/build/module-$kernel_key" "/work/kernels/$kernel_key" \
-  "/output/vm/$run_id/mimic.ko" "$jobs" 2>&1 | tee "$run_dir/module-build.log"
-
 for binary in "${selected[@]}"; do
   cp "$binary" "$run_dir/bin/"
   if [[ -f $binary.build.txt ]]; then
@@ -401,7 +395,7 @@ for binary in "${selected[@]}"; do
 done
 
 chmod +x "$run_dir"/bin/*
-(cd "$run_dir" && sha256sum bin/* mimic.ko > checksums.txt)
+(cd "$run_dir" && sha256sum bin/* > checksums.txt)
 
 {
   uname -a

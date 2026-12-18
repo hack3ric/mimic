@@ -96,7 +96,7 @@ trap 'exit 143' TERM
   git status --short
   uname -a
   cat /etc/os-release
-  if [[ " ${scenarios[*]} " == *" mimic "* ]]; then echo "MODE=release CHECKSUM_HACK=kfunc"; fi
+  if [[ " ${scenarios[*]} " == *" mimic "* ]]; then echo "MODE=release"; fi
 } >"$run/environment.txt"
 if $vm; then
   vm_start
@@ -115,7 +115,7 @@ fi
 } >"$run/config.txt"
 
 if [[ " ${scenarios[*]} " == *" mimic "* ]]; then
-  git ls-files -co --exclude-standard -z -- Makefile bpf common kmod src tools |
+  git ls-files -co --exclude-standard -z -- Makefile bpf common src |
     while IFS= read -r -d '' path; do
       if [[ -f $path ]]; then printf '%s\0' "$path"; fi
     done | tar czf "$tmp/src.tar.gz" --null -T -
