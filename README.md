@@ -47,13 +47,13 @@ The following shows how Mimic works visually:
 
 ## Benchmark
 
-These results predate the switch to TC software checksumming. Run `benchmark/run.bash --vm` to measure the current version. The [benchmark guide](benchmark/README.md) covers VM prerequisites, running on two existing Linux hosts and regenerating the tables.
+Run `benchmark/run.bash --vm` with the default settings to repeat these tests. The [benchmark guide](benchmark/README.md) covers VM prerequisites, running on two existing Linux hosts and regenerating the tables.
 
 ### Environment
 
 - Intel Core i9-13900F host running Arch Linux and QEMU/KVM 11.1.4
 - 2 Debian 13 guests running Linux 6.12.122, each with 4 vCPUs, 2 GiB RAM and an emulated e1000e NIC on a private link
-- Mimic `65699f6` built with Clang 19.1.7 and XDP in skb mode
+- Mimic `f64f28e` built with Clang 19.1.7 in release mode and XDP in skb mode
 - udp2raw 20261129.0 with FakeTCP and `--fix-gro`, Phantun 0.8.1
 - iperf3 3.18
 
@@ -63,21 +63,21 @@ Each table shows medians from five 20-second runs with one IPv4 TCP stream. Thro
 
 | Connection | MTU | Recv Mbps | Send cores | Send peak | Recv cores | Recv peak |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Direct | 1500 | 7040.62 | 0.93 | 63.3% | 1.72 | 96.8% |
-| WireGuard | 1440 | 2273.80 | 1.42 | 99.6% | 1.61 | 59.3% |
-| WireGuard + udp2raw | 1342 | 608.78 | 1.28 | 62.6% | 1.50 | 69.5% |
-| WireGuard + Phantun | 1428 | 926.59 | 1.37 | 39.2% | 1.33 | 42.5% |
-| WireGuard + Mimic | 1428 | 2131.87 | 1.54 | 99.5% | 1.49 | 60.8% |
+| Direct | 1500 | 7307.24 | 0.91 | 64.7% | 1.75 | 97.6% |
+| WireGuard | 1440 | 2364.57 | 1.44 | 99.5% | 1.61 | 60.8% |
+| WireGuard + udp2raw | 1342 | 619.18 | 1.27 | 50.7% | 1.49 | 73.6% |
+| WireGuard + Phantun | 1428 | 932.73 | 1.40 | 41.6% | 1.31 | 42.4% |
+| WireGuard + Mimic | 1428 | 2360.63 | 1.52 | 99.2% | 1.73 | 69.2% |
 
 ### CPU usage at 500 Mbps
 
 | Connection | MTU | Recv Mbps | Send cores | Send peak | Recv cores | Recv peak |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Direct | 1500 | 500.01 | 0.26 | 13.6% | 0.34 | 20.4% |
-| WireGuard | 1440 | 500.03 | 0.54 | 33.7% | 0.48 | 17.3% |
-| WireGuard + udp2raw | 1342 | 499.99 | 1.13 | 44.5% | 1.29 | 59.0% |
-| WireGuard + Phantun | 1428 | 499.95 | 0.76 | 23.6% | 0.72 | 24.1% |
-| WireGuard + Mimic | 1428 | 499.99 | 0.54 | 33.2% | 0.48 | 17.3% |
+| Direct | 1500 | 500.02 | 0.29 | 19.0% | 0.40 | 24.1% |
+| WireGuard | 1440 | 500.03 | 0.50 | 30.7% | 0.53 | 19.2% |
+| WireGuard + udp2raw | 1342 | 500.00 | 1.08 | 43.2% | 1.25 | 53.6% |
+| WireGuard + Phantun | 1428 | 499.98 | 0.76 | 22.6% | 0.70 | 22.7% |
+| WireGuard + Mimic | 1428 | 500.03 | 0.52 | 29.7% | 0.50 | 19.6% |
 
 ## License
 
