@@ -4,7 +4,7 @@
 
 - **GNU make**
 - **A C compiler** for the CLI
-- **Clang 15 or later** with the BPF target
+- **Clang 15 or later** with the BPF target, or [GCC for BPF](#experimental-gcc-bpf-build)
 - **bpftool** to link the eBPF objects and generate the skeleton
 - **libbpf 1.x**: `apt install libbpf-dev` on Debian or similar
 - **argp-standalone** (if not glibc)
@@ -35,14 +35,32 @@ Keep the native compiler for the CLI. Run the checks on the target kernel.
 ```console
 $ make build test-helpers BPF_CC=bpf-gcc
 $ sudo out/mimic run lo --check
-$ sudo env MIMIC_TEST_BTF=/dev/null out/test-pktbuf-bpf
+$ sudo out/test-pktbuf-bpf
 ```
 
-This build uses `NO_CORE=1` because GCC ignores the Clang attribute pragma in
-the generated kernel headers. It keeps the BTF function information needed
-by callbacks. GCC 14.2 and 16.2 passed these checks on x86-64 Debian Linux
-6.12.121. Both failed verification on Debian Linux 6.1.176. Use Clang for
-CO-RE or Linux 6.1. Other GCC versions and architectures are untested.
+Both compilers enable CO-RE by default. GCC uses fixed offsets for `struct iphdr`,
+`struct tcphdr` and `union tcp_word_hdr` because GCC 14 can emit invalid relocations
+and GCC 16 can misread IPv4 bitfields. Clang retains CO-RE for these types.
+
+GCC 14.2 and 16.2 passed the checks above on x86-64 Debian Linux 6.12.122.
+Use Clang on Linux 6.1, where both GCC versions failed verification.
+
+## Regenerating the kernel headers
+
+Normal builds use the headers in `bpf/vmlinux/`. To refresh them, install the
+Linux kernel build dependencies, including LLVM, LLD, pahole and bc. Use a
+bpftool that emits `__bpf_relocatable` on individual records. The Linux 6.18.68
+headers were generated with [bpftool a5ffcd8](https://github.com/libbpf/bpftool/tree/a5ffcd841a3819529147baa327489e8f5e62849c).
+
+```console
+$ BPFTOOL=/path/to/bpftool tools/vendor-vmlinux-h
+```
+
+The script downloads and verifies the kernel source, builds each target in
+`out/` and updates `bpf/vmlinux.h` and the architecture headers. Set `JOBS` to
+limit parallel builds. To use the running kernel's BTF for a single build,
+run `make BPF_USE_SYSTEM_VMLINUX=1 BPFTOOL=/path/to/bpftool`. GCC needs the same
+per-record attributes in this mode.
 
 ## Building Distro Packages
 

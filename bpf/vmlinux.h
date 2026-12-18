@@ -3,6 +3,12 @@
 #ifndef _BPF_VMLINUX_H
 #define _BPF_VMLINUX_H
 
+#ifdef __clang__
+#define MIMIC_WIRE_RELOCATABLE __bpf_relocatable
+#else
+#define MIMIC_WIRE_RELOCATABLE
+#endif
+
 #if defined(MIMIC_BPF_USE_SYSTEM_VMLINUX)
 #include "vmlinux/system.h"  // IWYU pragma: export
 #elif defined(MIMIC_BPF_TARGET_ARCH_i386) || defined(MIMIC_BPF_TARGET_ARCH_i486) || defined(MIMIC_BPF_TARGET_ARCH_i586) || defined(MIMIC_BPF_TARGET_ARCH_i686)
@@ -45,6 +51,13 @@
 #include <linux/types.h>     // IWYU pragma: export
 #include <linux/udp.h>       // IWYU pragma: export
 #include <stdbool.h>         // IWYU pragma: export
+#endif
+
+#undef MIMIC_WIRE_RELOCATABLE
+
+#if defined(MIMIC_BPF_USE_SYSTEM_VMLINUX) && !defined(__clang__) && \
+  !defined(BPF_NO_PRESERVE_ACCESS_INDEX) && !defined(__bpf_relocatable)
+#error "GCC CO-RE requires bpftool with per-record attributes. Use the vendored headers or NO_CORE=1."
 #endif
 
 #endif  // _BPF_VMLINUX_H

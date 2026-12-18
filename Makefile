@@ -2,7 +2,7 @@ mimic_common_headers := $(wildcard common/*.h)
 
 mimic_bpf_src := $(wildcard bpf/*.c)
 mimic_bpf_obj := $(mimic_bpf_src:.c=.o)
-mimic_bpf_headers := bpf/vmlinux.h $(wildcard bpf/*.h) $(mimic_common_headers)
+mimic_bpf_headers := $(wildcard bpf/*.h) $(mimic_common_headers)
 
 mimic_src := $(wildcard src/*.c)
 mimic_obj := $(mimic_src:.c=.o) common/log.o
@@ -14,10 +14,19 @@ mimic_link_libs := -lbpf
 BPF_CC ?= clang
 BPFTOOL ?= /usr/sbin/bpftool
 
+# Disable CO-RE relocations for kernels without BTF. Keep the program's own
+# BTF and .BTF.ext function info, which bpf_loop callbacks require.
+# STRIP_BTF_EXT is a legacy alias; stripping the whole section breaks callbacks.
+STRIP_BTF_EXT ?=
+NO_CORE ?= $(STRIP_BTF_EXT)
+ifneq ($(NO_CORE),)
+BPF_CFLAGS += -DBPF_NO_PRESERVE_ACCESS_INDEX
+endif
+
 ifneq ($(filter bpf-gcc,$(notdir $(BPF_CC))),)
-# GCC ignores vmlinux.h's Clang preserve_access_index pragma.
-NO_CORE ?= 1
-BPF_CFLAGS += -mcpu=v3 -gbtf -mno-co-re -isystem /usr/include
+BPF_CFLAGS += -mcpu=v3 -gbtf $(if $(NO_CORE),-mno-co-re,-mco-re) -isystem /usr/include
+# The unused arena kfunc prototypes use Clang's address_space attribute.
+BPF_CFLAGS += -DBPF_NO_KFUNC_PROTOTYPES
 ifeq ($(shell $(BPF_CC) -dumpversion | cut -d. -f1),14)
 # Avoid partial inlining without function BTF and 32-bit length checks.
 BPF_CFLAGS += -O1 -mno-jmp32 -Wno-attributes
@@ -100,8 +109,9 @@ endif  # KERNEL_VMLINUX
 # Specify whether to use system vmlinux
 ifneq ($(BPF_USE_SYSTEM_VMLINUX),)
 BPF_CFLAGS += -DMIMIC_BPF_USE_SYSTEM_VMLINUX
-use_system_vmlinux_req := bpf/vmlinux/system.h
+mimic_bpf_headers += bpf/vmlinux/system.h
 else
+mimic_bpf_headers += $(filter-out bpf/vmlinux/system.h,$(wildcard bpf/vmlinux/*.h))
 BPF_CFLAGS += -DMIMIC_BPF_TARGET_ARCH_$(shell $(CC) -dumpmachine | sed 's/-.*//')
 endif  # BPF_USE_SYSTEM_VMLINUX
 
@@ -109,19 +119,10 @@ endif  # BPF_USE_SYSTEM_VMLINUX
 RUNTIME_DIR ?= /run/mimic
 CFLAGS += -DMIMIC_RUNTIME_DIR="\"$(RUNTIME_DIR)\""
 
-# Disable CO-RE relocations for kernels without BTF. Keep the program's own
-# BTF and .BTF.ext function info, which bpf_loop callbacks require.
-# STRIP_BTF_EXT is a legacy alias; stripping the whole section breaks callbacks.
-STRIP_BTF_EXT ?=
-NO_CORE ?= $(STRIP_BTF_EXT)
-ifneq ($(NO_CORE),)
-BPF_CFLAGS += -DBPF_NO_PRESERVE_ACCESS_INDEX
-endif
-
 # Rules
 
 mkdir_p = mkdir -p $(@D)
-check_options := out/.options.$(shell echo $(BPF_CC) $(CC) $(BPFTOOL) $(BPF_CFLAGS) $(CFLAGS) $(LDFLAGS) | sha256sum | awk '{ print $$1 }')
+check_options := out/.options.$(shell echo $(BPF_CC) $(CC) $(BPFTOOL) $(BPF_CFLAGS) $(CFLAGS) $(LDFLAGS) $(if $(BPF_USE_SYSTEM_VMLINUX),$(KERNEL_VMLINUX)) | sha256sum | awk '{ print $$1 }')
 
 out/.options.%:
 	$(mkdir_p)
@@ -167,7 +168,7 @@ out/test-epoll-failure: tests/epoll-failure.c $(mimic_obj)
 	$(mkdir_p)
 	$(CC) $(CFLAGS) $< $(mimic_obj) -o $@ $(LDFLAGS) -Wl,--wrap=epoll_create1
 
-out/test-pass.bpf.o: tests/pass.bpf.c $(mimic_bpf_headers) $(use_system_vmlinux_req) $(check_options)
+out/test-pass.bpf.o: tests/pass.bpf.c $(mimic_bpf_headers) $(check_options)
 	$(mkdir_p)
 	$(BPF_CC) $(BPF_CFLAGS) -DMIMIC_BPF -c -o $@ $<
 
@@ -182,15 +183,15 @@ clean:
 	rm -f src/bpf_skel.h
 	rm -f bpf/vmlinux/system.h
 
-bpf/vmlinux/system.h:
+bpf/vmlinux/system.h: tools/vendor-vmlinux-h $(check_options) $(wildcard $(KERNEL_VMLINUX))
 ifneq ($(KERNEL_VMLINUX),)
-	$(BPFTOOL) btf dump file $(KERNEL_VMLINUX) format c >$@
+	BPFTOOL="$(BPFTOOL)" tools/vendor-vmlinux-h --dump "$(KERNEL_VMLINUX)" >$@.tmp && mv $@.tmp $@
 else
 	@echo vmlinux file not found and KERNEL_VMLINUX not specified >&2
 	@exit 1
 endif
 
-$(mimic_bpf_obj): bpf/%.o: bpf/%.c $(mimic_bpf_headers) $(use_system_vmlinux_req) $(check_options)
+$(mimic_bpf_obj): bpf/%.o: bpf/%.c $(mimic_bpf_headers) $(check_options)
 	$(BPF_CC) $(BPF_CFLAGS) -DMIMIC_BPF -c -o $@ $<
 
 out/mimic.bpf.o: $(mimic_bpf_obj)

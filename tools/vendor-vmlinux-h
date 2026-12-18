@@ -1,63 +1,85 @@
 #!/bin/bash
-set -e
+set -euo pipefail
 
-linux_ver=6.9.12
-linux_url="https://cdn.kernel.org/pub/linux/kernel/v${linux_ver%.*.*}.x/linux-$linux_ver.tar.xz"
+linux_ver=6.18.68
+linux_sha256=9d7f704852de64d324b3583de3c639762895dfb4a00ef788a7109ac6591e340b
+linux_url="https://cdn.kernel.org/pub/linux/kernel/v${linux_ver%%.*}.x/linux-$linux_ver.tar.xz"
+bpftool=${BPFTOOL:-bpftool}
+
+# GCC 14 generates invalid relocations for these wire headers, and GCC 16
+# loses the mask on IPv4 bitfields (GCC PR target/123894). Include nested
+# records in the exception, but keep Clang's normal CO-RE annotations.
+dump_header() {
+  "$bpftool" btf dump file "$1" format c | sed -E '
+    /^(struct (iphdr|tcphdr)|union tcp_word_hdr) \{/,/^\}/ s/__bpf_relocatable/MIMIC_WIRE_RELOCATABLE/g
+  '
+}
+
+# The Makefile uses the same transformation for a locally supplied kernel.
+if [[ ${1:-} == --dump ]]; then
+  dump_header "$2"
+  exit
+fi
 
 gen_vmlinux_h() {
   local -a arches
   read -r -a arches <<<"$1"
-  local arch=${arches[0]}
-  local linux_arch=$2
-  local bitness=$3
-  local endianness=$4
-  local build_path
-  build_path=$(realpath "out/build-$arch")
+  local arch=${arches[0]} linux_arch=$2 bitness=$3 endianness=$4
+  local build_path="$PWD/out/build-$arch"
+  local -a kmake=(make -C "out/linux-$linux_ver" O="$build_path" LLVM=1 ARCH="$linux_arch")
+  local -a opts=(-d DEBUG_INFO_NONE -e DEBUG_INFO_DWARF4 -e DEBUG_INFO_BTF
+    -e BPF_SYSCALL -e NET -e INET -e IPV6 -e "${bitness}BIT" -e "CPU_${endianness}_ENDIAN")
+  case "$arch" in
+    arm) opts+=(-e MMU) ;;
+    ppc64*) opts+=(-e PPC64) ;;
+    mips64*) opts+=(-e CPU_MIPS64_R2) ;;
+    riscv64) opts+=(-e ARCH_RV64I) ;;
+  esac
 
-  (
-    cd out/linux-$linux_ver
-    rm -rf "$build_path"
-    mkdir "$build_path"
-    make O="$build_path" LLVM=1 ARCH="$linux_arch" tinyconfig
-    cat >>"$build_path/.config" <<EOF
-CONFIG_${bitness}BIT=y
-CONFIG_${endianness}_ENDIAN=y
-CONFIG_DEBUG_INFO=y
-CONFIG_DEBUG_INFO_DWARF4=y
-CONFIG_DEBUG_INFO_BTF=y
-CONFIG_BPF=y
-CONFIG_BPF_SYSCALL=y
-CONFIG_NET=y
-CONFIG_INET=y
-EOF
-    make O="$build_path" LLVM=1 ARCH="$linux_arch" olddefconfig
-    make O="$build_path" LLVM=1 ARCH="$linux_arch" all -j"$(nproc)"
-  )
+  "${kmake[@]}" tinyconfig
+  "out/linux-$linux_ver/scripts/config" --file "$build_path/.config" "${opts[@]}"
+  "${kmake[@]}" olddefconfig
+  "${kmake[@]}" -j"${JOBS:-$(nproc)}" vmlinux
 
-  mkdir -p bpf/vmlinux
-  cat >"bpf/vmlinux/$arch.h" <<EOF
-// Generated using tools/vendor-vmlinux-h from Linux $linux_ver
-// Do not edit!
-
-EOF
-  /usr/sbin/bpftool btf dump file "$build_path/vmlinux" format c >"bpf/vmlinux/$arch.h"
-  echo -n "#elif defined(MIMIC_BPF_TARGET_ARCH_$arch)" >>bpf/vmlinux.h
-  for _arch in "${arches[@]:1}"; do
-    echo -n " || defined(MIMIC_BPF_TARGET_ARCH_$_arch)" >>bpf/vmlinux.h
-  done
-  echo >>bpf/vmlinux.h
-  echo "#include \"vmlinux/$arch.h\"  // IWYU pragma: export" >>bpf/vmlinux.h
+  local header="$tmp/$arch.h"
+  echo "// Generated using tools/vendor-vmlinux-h from Linux $linux_ver. Do not edit!" >"$header"
+  dump_header "$build_path/vmlinux" >>"$header"
+  if [[ $(grep -c '^} MIMIC_WIRE_RELOCATABLE;' "$header") != 3 ]]; then
+    echo "$arch: expected bpftool to mark all three wire headers with __bpf_relocatable" >&2
+    exit 1
+  fi
+  {
+    printf '#elif defined(MIMIC_BPF_TARGET_ARCH_%s)' "$arch"
+    for alias in "${arches[@]:1}"; do
+      printf ' || defined(MIMIC_BPF_TARGET_ARCH_%s)' "$alias"
+    done
+    printf '\n#include "vmlinux/%s.h"  // IWYU pragma: export\n' "$arch"
+  } >>"$tmp/vmlinux.h"
 }
 
-[ -d out ] || mkdir out
-[ -f out/linux-$linux_ver.tar.xz ] || wget -O out/linux-$linux_ver.tar.xz "$linux_url"
-[ -d out/linux-$linux_ver ] || tar xf out/linux-$linux_ver.tar.xz -C out
+mkdir -p out bpf/vmlinux
+tmp=$(mktemp -d out/vendor.XXXXXXXX)
+trap 'rm -r -- "$tmp"' EXIT
+if [[ ! -f out/linux-$linux_ver.tar.xz ]]; then
+  curl -fL --retry 3 -o "$tmp/linux.tar.xz" "$linux_url"
+  mv "$tmp/linux.tar.xz" "out/linux-$linux_ver.tar.xz"
+fi
+echo "$linux_sha256  out/linux-$linux_ver.tar.xz" | sha256sum -c -
+if [[ ! -d out/linux-$linux_ver ]]; then
+  tar xf "out/linux-$linux_ver.tar.xz" -C out
+fi
 
-cat >bpf/vmlinux.h <<EOF
+cat >"$tmp/vmlinux.h" <<EOF
 // Generated using tools/vendor-vmlinux-h, do not edit!
 
 #ifndef _BPF_VMLINUX_H
 #define _BPF_VMLINUX_H
+
+#ifdef __clang__
+#define MIMIC_WIRE_RELOCATABLE __bpf_relocatable
+#else
+#define MIMIC_WIRE_RELOCATABLE
+#endif
 
 #if defined(MIMIC_BPF_USE_SYSTEM_VMLINUX)
 #include "vmlinux/system.h"  // IWYU pragma: export
@@ -78,7 +100,7 @@ gen_vmlinux_h 'mips64' mips 64 BIG
 gen_vmlinux_h 'mips64el' mips 64 LITTLE
 gen_vmlinux_h 's390x' s390 64 BIG
 
-cat >>bpf/vmlinux.h <<EOF
+cat >>"$tmp/vmlinux.h" <<EOF
 #else
 #include <asm/types.h>       // IWYU pragma: export
 #include <linux/bpf.h>       // IWYU pragma: export
@@ -93,5 +115,16 @@ cat >>bpf/vmlinux.h <<EOF
 #include <stdbool.h>         // IWYU pragma: export
 #endif
 
+#undef MIMIC_WIRE_RELOCATABLE
+
+#if defined(MIMIC_BPF_USE_SYSTEM_VMLINUX) && !defined(__clang__) && \\
+  !defined(BPF_NO_PRESERVE_ACCESS_INDEX) && !defined(__bpf_relocatable)
+#error "GCC CO-RE requires bpftool with per-record attributes. Use the vendored headers or NO_CORE=1."
+#endif
+
 #endif  // _BPF_VMLINUX_H
 EOF
+
+# Publish only after every architecture has built successfully.
+mv "$tmp/vmlinux.h" bpf/vmlinux.h
+mv "$tmp"/*.h bpf/vmlinux/
