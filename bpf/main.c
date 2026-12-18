@@ -87,7 +87,7 @@ int store_packet(struct __sk_buff* skb, __u32 pkt_off, struct conn_tuple* key) {
     }
   }
   bpf_ringbuf_submit_dynptr(&ptr, 0);
-  return MIMIC_CONSUME;
+  return TC_ACT_UNSPEC;
 cleanup:
   bpf_ringbuf_discard_dynptr(&ptr, 0);
   return retcode;
