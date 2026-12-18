@@ -166,7 +166,7 @@ int ingress_handler(struct xdp_md* xdp) {
     ip_proto = ipv4->protocol;
   } else if (ipv6) {
     __u32 ext_len;
-    ipv6_proto = ipv6_transport_proto(ipv6, xdp_data_end(xdp), &ext_len);
+    ipv6_proto = ipv6_transport_proto(ipv6, xdp_data_end(xdp), &ext_len, false);
     if (!ipv6_proto) return XDP_DROP;
     ip_proto = *ipv6_proto;
     ip_end = l2_end + sizeof(*ipv6) + ext_len;

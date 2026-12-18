@@ -5,7 +5,7 @@
 | UDP datagrams arrive merged or disappear in batches | [Disable UDP GSO in the sending application](#udp-segmentation-offload). |
 | Throughput drops during bursts on PPPoE or a VLAN | [Disable GRO on the receiver's underlying Ethernet interface](#receive-offload-on-pppoe-and-vlan-interfaces). |
 | Tunnel keepalives work but traffic inside the tunnel stalls | [Disable TX checksum offload on the tunnel device at both ends](#udp-tunnel-encapsulation). |
-| In-kernel WireGuard can't complete a handshake even with TX offload disabled | [Check that Mimic's kernel module is loaded](#in-kernel-wireguard). |
+| In-kernel WireGuard can't complete a handshake even with TX offload disabled | [Check the checksum backend](#in-kernel-wireguard). |
 
 ## UDP segmentation offload
 
@@ -43,13 +43,15 @@ If keepalives work but tunnel traffic stalls ([#50](https://github.com/hack3ric/
 # ethtool -k vxlan0 | grep tx-checksumming
 ```
 
-Check for `tx-checksumming: off`, then retry the transfer. This makes Linux finish the inner checksum before encapsulation. Otherwise Mimic may mistake it for the outer UDP checksum. A pending outer checksum can still require [Mimic's kernel module](checksum-hacks.md).
+Check for `tx-checksumming: off`, then retry the transfer. This makes Linux finish the inner checksum before encapsulation. Otherwise Mimic may mistake it for the outer UDP checksum. A pending outer checksum still needs a [checksum backend](checksum-hacks.md).
 
 We tested VXLAN, Geneve, IPIP over FOU/GUE and GRE over FOU/GUE on Linux 6.18 (IPv4).
 
 ## In-kernel WireGuard
 
-Keep [Mimic's kernel module](getting-started.md#kernel-module) loaded. WireGuard [finishes the inner checksum before encryption](https://github.com/torvalds/linux/blob/7d0a66e4bb9081d75c82ec4957c50034cb0ea449/drivers/net/wireguard/send.c#L196-L199), then [builds a new UDP packet](https://github.com/torvalds/linux/blob/7d0a66e4bb9081d75c82ec4957c50034cb0ea449/drivers/net/wireguard/socket.c#L85-L87). Disabling TX checksum offload on `wg0` has no effect on that outer checksum. Even with TX offload disabled on the outgoing Ethernet interface, the checksum can still be pending when Mimic runs at TC egress.
+Keep [Mimic's kernel module](getting-started.md#kernel-module) loaded for the `kfunc` and `kprobe` builds. The experimental [TC backend](checksum-hacks.md#tc-checksum-action) handles the outer checksum without it.
+
+WireGuard [finishes the inner checksum before encryption](https://github.com/torvalds/linux/blob/7d0a66e4bb9081d75c82ec4957c50034cb0ea449/drivers/net/wireguard/send.c#L196-L199), then [builds a new UDP packet](https://github.com/torvalds/linux/blob/7d0a66e4bb9081d75c82ec4957c50034cb0ea449/drivers/net/wireguard/socket.c#L85-L87). Disabling TX checksum offload on `wg0` has no effect on that outer checksum. Even with TX offload disabled on the outgoing Ethernet interface, the checksum can still be pending when Mimic runs at TC egress.
 
 For userspace WireGuard, see [UDP segmentation offload](#udp-segmentation-offload).
 

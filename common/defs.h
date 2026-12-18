@@ -103,6 +103,7 @@
 #define AF_INET6 10
 
 // defined in linux/pkt_cls.h
+#define TC_ACT_UNSPEC (-1)
 #define TC_ACT_OK 0
 #define TC_ACT_RECLASSIFY 1
 #define TC_ACT_SHOT 2

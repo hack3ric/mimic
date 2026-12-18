@@ -4,8 +4,6 @@ mimic_bpf_src := $(wildcard bpf/*.c)
 mimic_bpf_obj := $(mimic_bpf_src:.c=.o)
 mimic_bpf_headers := bpf/vmlinux.h $(wildcard bpf/*.h) $(mimic_common_headers)
 
-mimic_src := $(wildcard src/*.c)
-mimic_obj := $(mimic_src:.c=.o) common/log.o
 mimic_headers := src/bpf_skel.h $(wildcard src/*.h) $(mimic_common_headers)
 mimic_link_libs := -lbpf
 
@@ -103,9 +101,8 @@ CFLAGS += -DMIMIC_RUNTIME_DIR="\"$(RUNTIME_DIR)\""
 #
 # When transport header changes from UDP to TCP in TC, skb->csum_offset still
 # points to UDP's checksum position. Some network drivers may use the value to
-# do checksum offload, causing packet corruption. This field is not accesible
-# through BPF's `struct __sk_buff`, so we have to use kernel module to hack
-# into `struct sk_buff`.
+# do checksum offload, causing packet corruption. The module updates the offset.
+# The tc backend uses the stock TC checksum action to finish it in software.
 #
 # Selecting kfunc requires CONFIG_DEBUG_INFO_BTF=y, and running the compiled
 # Mimic requires loading the corresponding kernel module.
@@ -114,11 +111,18 @@ CFLAGS += -DMIMIC_RUNTIME_DIR="\"$(RUNTIME_DIR)\""
 # the kernel module optional. The hack simply goes out of effect if the module
 # is not loaded.
 CHECKSUM_HACK ?= kfunc
-ifeq ($(filter kfunc kprobe,$(CHECKSUM_HACK)),)
+ifeq ($(filter kfunc kprobe tc,$(CHECKSUM_HACK)),)
 $(error unknown checksum hack '$(CHECKSUM_HACK)')
 endif
 BPF_CFLAGS += -DMIMIC_CHECKSUM_HACK_$(CHECKSUM_HACK)
 CFLAGS += -DMIMIC_CHECKSUM_HACK_$(CHECKSUM_HACK)
+
+mimic_src := $(wildcard src/*.c)
+ifneq ($(CHECKSUM_HACK),tc)
+mimic_src := $(filter-out src/tc.c,$(mimic_src))
+mimic_bpf_headers += kmod/csum-hack.h
+endif
+mimic_obj := $(mimic_src:.c=.o) common/log.o
 
 # Disable CO-RE relocations for kernels without BTF. Keep the program's own
 # BTF and .BTF.ext function info, which bpf_loop callbacks require.
@@ -144,10 +148,9 @@ out/.options.%:
 
 all: build
 
-.PHONY: build build-cli build-kmod build-tools
-build: build-cli build-kmod build-tools
+.PHONY: build build-cli build-tools
+build: build-cli
 build-cli: out/mimic
-build-kmod: out/mimic.ko
 build-tools: $(patsubst %,out/%,$(mimic_tools))
 
 .PHONY: generate-skel generate-manpage generate-pot generate-compile-commands
@@ -156,15 +159,26 @@ generate-manpage: out/mimic.1.gz
 generate-pot: out/mimic.pot
 generate-compile-commands: compile_commands.json
 
-.PHONY: generate-dkms generate-akms
+.PHONY: build-kmod generate-dkms generate-akms
+ifneq ($(CHECKSUM_HACK),tc)
+build: build-kmod
+build-kmod: out/mimic.ko
+
+out/mimic.ko: .FORCE build-tools
+	$(mkdir_p)
+	$(MAKE) -C kmod
+	cp kmod/mimic.ko $@
+
 generate-dkms:
 	$(MAKE) -C kmod dkms.conf
 generate-akms:
 	$(MAKE) -C kmod AKMBUILD
+endif
 
 .PHONY: test
 test: build-cli out/test-config out/test-memory out/test-pktbuf-bpf out/test-epoll-failure out/test-pass.bpf.o
-	MIMIC_TEST_RUNTIME_DIR="$(RUNTIME_DIR)" MIMIC_TEST_BTF="$(if $(NO_CORE),/dev/null)" bats tests
+	MIMIC_TEST_CHECKSUM_HACK="$(CHECKSUM_HACK)" MIMIC_TEST_RUNTIME_DIR="$(RUNTIME_DIR)" \
+	  MIMIC_TEST_BTF="$(if $(NO_CORE),/dev/null)" bats tests
 
 out/test-config: tests/config.c $(mimic_obj) $(mimic_headers)
 	$(mkdir_p)
@@ -196,12 +210,14 @@ bench: build-cli
 
 .PHONY: clean
 clean:
+ifneq ($(CHECKSUM_HACK),tc)
 	$(MAKE) -C kmod $@
+	rm -f kmod/dkms.conf kmod/AKMBUILD
+endif
 	rm -rf out/
-	find . -type f -name *.o -delete
+	rm -f bpf/*.o src/*.o common/*.o
 	rm -f src/bpf_skel.h
 	rm -f bpf/vmlinux/system.h
-	rm -f kmod/dkms.conf kmod/AKMBUILD
 
 bpf/vmlinux/system.h:
 ifneq ($(KERNEL_VMLINUX),)
@@ -228,11 +244,6 @@ $(filter src/%.o, $(mimic_obj)): src/%.o: $(mimic_headers) $(check_options)
 out/mimic: $(mimic_obj)
 	$(mkdir_p)
 	$(CC) $(CFLAGS) $(mimic_obj) -o $@ $(LDFLAGS)
-
-out/mimic.ko: .FORCE build-tools
-	$(mkdir_p)
-	$(MAKE) -C kmod
-	cp kmod/mimic.ko $@
 
 define generate_tool_rule
 out/$(1): tools/$(1).c common/log.o $(mimic_common_headers) $(check_options)

@@ -128,7 +128,13 @@ add_egress_filter() {
   "${mimic[@]}" >"$log" 2>&1 &
   pid=$!
   wait_for 5 grep -q "successfully deployed" "$log"
-  "${tc[@]}" filter replace dev mstart0 egress pref 1 handle 1 bpf da obj "$pass" sec tc
+  if [[ $(egress_filters) == *matchall* ]]; then
+    # matchall cannot be replaced in place. Reuse the handle with a different action.
+    "${tc[@]}" filter del dev mstart0 egress pref 1 handle 1 matchall
+    "${tc[@]}" filter add dev mstart0 egress pref 1 handle 1 matchall action pass
+  else
+    "${tc[@]}" filter replace dev mstart0 egress pref 1 handle 1 bpf da obj "$pass" sec tc
+  fi
   ip -n "$ns" -force link set mstart0 xdpgeneric obj "$pass" sec xdp
   filters=$(egress_filters)
   xdp=$(xdp_id)

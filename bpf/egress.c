@@ -6,8 +6,14 @@
 #include "common/checksum.h"
 #include "common/defs.h"
 #include "common/try.h"
-#include "kmod/csum-hack.h"
 #include "main.h"
+
+#ifdef MIMIC_CHECKSUM_HACK_tc
+#define USE_TC_CSUM true
+#else
+#include "kmod/csum-hack.h"
+#define USE_TC_CSUM false
+#endif
 
 // Extend socket buffer and move n bytes from front to back.
 static inline int mangle_data(struct __sk_buff* skb, __u16 offset, __be32* csum_diff,
@@ -24,7 +30,7 @@ static inline int mangle_data(struct __sk_buff* skb, __u16 offset, __be32* csum_
     try_shot(bpf_skb_store_bytes(skb, skb->len - copy_len, buf + 1, copy_len, 0));
 
     // Fix checksum when moved bytes does not align with u16 boundaries
-    if (max(data_len, reserve_len) % 2 != 0) {
+    if (!USE_TC_CSUM && max(data_len, reserve_len) % 2 != 0) {
       __u32 l = min(round_to_mul(copy_len, 4), MAX_RESERVE_LEN);
       *csum_diff = bpf_csum_diff((__be32*)(buf + 1), l, (__be32*)buf, l + 4, *csum_diff);
     }
@@ -43,7 +49,8 @@ static inline int mangle_data(struct __sk_buff* skb, __u16 offset, __be32* csum_
       case 3: buf[padding_len + 0] = 0; fallthrough;
       default: break;
     }
-    *csum_diff = bpf_csum_diff(NULL, 0, (__be32*)buf, round_to_mul(padding_len, 4), *csum_diff);
+    if (!USE_TC_CSUM)
+      *csum_diff = bpf_csum_diff(NULL, 0, (__be32*)buf, round_to_mul(padding_len, 4), *csum_diff);
     try_shot(bpf_skb_store_bytes(skb, offset + TCP_UDP_HEADER_DIFF, buf, padding_len, 0));
   }
 
@@ -62,6 +69,7 @@ static inline void update_tcp_header(struct tcphdr* tcp, __u16 tcp_payload_len, 
   tcp->urg_ptr = 0;
 }
 
+#ifndef MIMIC_CHECKSUM_HACK_tc
 static inline int set_ipv4_tcp_checksum(struct __sk_buff* skb, __u32 ip_end, __u16 tcp_len,
                                         struct tcphdr* tcp, const struct conn_tuple* key) {
   // Older kernels require small, four-byte-aligned lengths for bpf_csum_diff.
@@ -90,6 +98,9 @@ static inline int set_ipv4_tcp_checksum(struct __sk_buff* skb, __u32 ip_end, __u
 }
 
 SEC("tc")
+#else
+SEC("action")
+#endif
 int egress_handler(struct __sk_buff* skb) {
   struct iphdr* ipv4 = NULL;
   struct ipv6hdr* ipv6 = NULL;
@@ -128,7 +139,7 @@ int egress_handler(struct __sk_buff* skb) {
     ip_proto = ipv4->protocol;
   } else if (ipv6) {
     __u32 ext_len;
-    ipv6_proto = ipv6_transport_proto(ipv6, skb_data_end(skb), &ext_len);
+    ipv6_proto = ipv6_transport_proto(ipv6, skb_data_end(skb), &ext_len, USE_TC_CSUM);
     if (!ipv6_proto) return TC_ACT_SHOT;
     ip_proto = *ipv6_proto;
     ip_end = l2_end + sizeof(*ipv6) + ext_len;
@@ -144,16 +155,18 @@ int egress_handler(struct __sk_buff* skb) {
   struct conn_tuple conn_key = gen_conn_key(QUARTET_UDP);
   struct connection* conn = bpf_map_lookup_elem(&mimic_conns, &conn_key);
   if (unlikely(!conn)) {
-    if (settings->handshake.interval == 0) return TC_ACT_STOLEN;  // passive mode
+    if (settings->handshake.interval == 0) return MIMIC_CONSUME;  // passive mode
     struct connection conn_value = conn_init(settings, tstamp);
     // Another CPU may already have created the connection.
     bpf_map_update_elem(&mimic_conns, &conn_key, &conn_value, BPF_NOEXIST);
     conn = try_p_shot(bpf_map_lookup_elem(&mimic_conns, &conn_key));
   }
 
+#ifndef MIMIC_CHECKSUM_HACK_tc
   struct udphdr old_udp = *udp;
   old_udp.check = 0;
   __be16 old_udp_csum = udp->check;
+#endif
   __u16 udp_len = ntohs(udp->len);
   __u16 payload_len = udp_len - sizeof(*udp);
   __u32 seq = 0, ack_seq = 0, padding;
@@ -183,7 +196,7 @@ int egress_handler(struct __sk_buff* skb) {
         // TODO: send control packet directly by mangling current packet when "critical". Wonder if
         // this would have any effect though.
         send_ctrl_packet(&conn_key, flags, seq, ack_seq, conn->window);
-        if (critical) return TC_ACT_STOLEN;
+        if (critical) return MIMIC_CONSUME;
         bpf_spin_lock(&conn->lock);
         if (unlikely(conn->retiring || conn->state != CONN_ESTABLISHED)) {
           bpf_spin_unlock(&conn->lock);
@@ -194,7 +207,7 @@ int egress_handler(struct __sk_buff* skb) {
       }
       if (conn->peer_window < payload_len + padding) {
         bpf_spin_unlock(&conn->lock);
-        return TC_ACT_STOLEN;
+        return MIMIC_CONSUME;
       }
     }
     conn->peer_window -= payload_len + padding;
@@ -206,12 +219,12 @@ int egress_handler(struct __sk_buff* skb) {
       __u32 cooldown = conn_cooldown(conn);
       if (cooldown && time_diff(SECOND, tstamp, conn->retry_tstamp) < cooldown) {
         bpf_spin_unlock(&conn->lock);
-        return TC_ACT_STOLEN;
+        return MIMIC_CONSUME;
       }
       // An idle connection may have outlived its original filter settings.
       if (settings->handshake.interval == 0) {
         bpf_spin_unlock(&conn->lock);
-        return TC_ACT_STOLEN;
+        return MIMIC_CONSUME;
       }
       conn->settings = *settings;
       conn->state = CONN_SYN_SENT;
@@ -229,7 +242,11 @@ int egress_handler(struct __sk_buff* skb) {
       bpf_spin_unlock(&conn->lock);
     }
 
+#ifdef MIMIC_CHECKSUM_HACK_tc
+    int ip_summed = -1;
+#else
     int ip_summed = mimic_skb_ip_summed(skb);
+#endif
     if (ip_summed < 0) {
       // If we can't determine skb->ip_summed, calculate partial checksum on our own
       __u32 partial_pre_csum = 0;
@@ -254,10 +271,12 @@ int egress_handler(struct __sk_buff* skb) {
   bpf_spin_unlock(&conn->lock);
 
   size_t reserve_len = TCP_UDP_HEADER_DIFF + padding;
-  bool full_checksum = false;
+#ifndef MIMIC_CHECKSUM_HACK_tc
+  // A zero IPv4 UDP checksum disables checksumming unless it is an offload seed.
+  bool full_checksum =
+    ipv4 && unlikely(!old_udp_csum) && mimic_skb_ip_summed(skb) != CHECKSUM_PARTIAL;
+#endif
   if (ipv4) {
-    // A zero IPv4 UDP checksum disables checksumming unless it is an offload seed.
-    if (unlikely(!old_udp_csum)) full_checksum = mimic_skb_ip_summed(skb) != CHECKSUM_PARTIAL;
     __be16 old_len = ipv4->tot_len;
     __be16 new_len = htons(ntohs(old_len) + reserve_len);
     ipv4->tot_len = new_len;
@@ -276,11 +295,15 @@ int egress_handler(struct __sk_buff* skb) {
   decl_shot(struct tcphdr, tcp, ip_end, skb);
   update_tcp_header(tcp, payload_len, seq, ack_seq, window);
 
-  __u32 csum_off = ip_end + offsetof(struct tcphdr, check);
   redecl_shot(struct tcphdr, tcp, ip_end, skb);
   log_tcp(false, &conn_key, tcp, payload_len);
 
   tcp->check = 0;
+#ifdef MIMIC_CHECKSUM_HACK_tc
+  // Only converted packets continue to the TCP checksum action.
+  return TC_ACT_PIPE;
+#else
+  __u32 csum_off = ip_end + offsetof(struct tcphdr, check);
   if (unlikely(full_checksum))
     return set_ipv4_tcp_checksum(skb, ip_end, udp_len + reserve_len, tcp, &conn_key);
 
@@ -298,4 +321,5 @@ int egress_handler(struct __sk_buff* skb) {
   mimic_change_csum_offset(skb, IPPROTO_TCP);
 
   return TC_ACT_OK;
+#endif
 }

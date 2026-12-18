@@ -6,15 +6,25 @@ The Linux kernel comes with support to [*checksum offload*](https://www.kernel.o
 - `csum_start` points to the start of the L4 packet to be summed; and
 - `csum_offset` points to the 16-bit checksum field where it should be written.
 
-This leaves us a problem: when Mimic transforms a UDP packet to fake TCP one, `csum_start` and `csum_offset` cannot be changed in eBPF alone; there is simply no such methods of doing that. This will make the NIC (or whatever that finishes the checksum) put the checksum in the wrong place and makes the packet malformed.
+When Mimic converts UDP to TCP, the checksum field moves from byte 6 to byte 16 of the transport header. TC eBPF cannot write `skb->csum_offset`. Leaving a UDP checksum pending would cause the NIC or kernel to overwrite part of the TCP sequence number.
 
-To solve this issue, we have to extend eBPF on the kernel side, and we also have to maintain compatibility across kernel versions. Mimic implements two kinds of **checksum hacks** implemented in its kernel module:
+Choose a checksum backend at [build time](building.md). The experimental [TC backend](#tc-checksum-action) completes the checksum in software. The two module backends update the offset to preserve TX checksum offload.
 
 - `kfunc` (default): using [BPF kernel functions](https://www.kernel.org/doc/html/v6.12/bpf/kfuncs.html) to extend eBPF. This is the current way of extending eBPF in-tree, and requires BPF JIT (`CONFIG_BPF_JIT=y`) and BTF (`CONFIG_DEBUG_INFO_BTF=y`) support. `CONFIG_NET_SCH_INGRESS=m` and `CONFIG_DEBUG_INFO_BTF_MODULES=y` may also be needed.
 
 - `kprobe`: change existing BPF helpers' behaviour using kprobe. This is way hackier, but can be used when kernel BTF is not present by building with `CHECKSUM_HACK=kprobe NO_CORE=1`. This disables CO-RE relocations while keeping the program's own BTF metadata. It also allows the kernel module to be optional, since [not every case requires checksum hack](#when-is-checksum-hack-not-necessary). The older `STRIP_BTF_EXT=1` option remains an alias for `NO_CORE=1`.
 
 Normally with most Linux distros (Debian, Fedora, Arch, etc.), `kfunc` should be used. But in restricted environments like OpenWrt, `kprobe` might be the option.
+
+## TC checksum action
+
+Build with `make build CHECKSUM_HACK=tc` to run without `mimic.ko`. Add `NO_CORE=1` on systems without kernel BTF. Linux needs the standard `clsact` qdisc, `matchall` classifier, BPF action and checksum action (`CONFIG_NET_SCH_INGRESS`, `CONFIG_NET_CLS_MATCHALL`, `CONFIG_NET_ACT_BPF` and `CONFIG_NET_ACT_CSUM`). They can be built in or available as modules.
+
+Mimic installs one egress filter with two actions. Only converted packets continue from the BPF action to [`csum tcp`](https://github.com/torvalds/linux/blob/v6.1/net/sched/act_csum.c#L204-L251). This computes the TCP checksum and clears the pending offload. You can leave TX checksumming enabled on the interface. To inspect both action counters while Mimic runs, use `tc -s filter show dev eth0 egress`.
+
+The CPU reads the entire TCP segment for each conversion. This backend passes IPv6 packets with fragment headers (including atomic fragments) or mobility headers through unchanged because the checksum action skips them. The [UDP GSO restriction](offloads.md#udp-segmentation-offload) still applies.
+
+The packaged systemd service requires `modprobe@mimic.service`. For this prototype, run the source-built CLI directly.
 
 ## When is Checksum Hack Not Necessary?
 
@@ -29,7 +39,7 @@ The default `kfunc` build always requires the module.
 
 ## UDP tunnel encapsulation
 
-In-kernel tunnels can send packets with `CHECKSUM_PARTIAL` over [IPv4](https://github.com/torvalds/linux/blob/b86545e02e8c22fb89218f29d381fa8e8b91d815/net/ipv4/udp.c#L1041) and [IPv6](https://github.com/torvalds/linux/blob/b86545e02e8c22fb89218f29d381fa8e8b91d815/net/ipv6/ip6_checksum.c#L115). See [Network Offloads](offloads.md#udp-tunnel-encapsulation) for the tunnel device workaround and [why WireGuard still needs the module](offloads.md#in-kernel-wireguard).
+In-kernel tunnels can send packets with `CHECKSUM_PARTIAL` over [IPv4](https://github.com/torvalds/linux/blob/b86545e02e8c22fb89218f29d381fa8e8b91d815/net/ipv4/udp.c#L1041) and [IPv6](https://github.com/torvalds/linux/blob/b86545e02e8c22fb89218f29d381fa8e8b91d815/net/ipv6/ip6_checksum.c#L115). See [Network Offloads](offloads.md#udp-tunnel-encapsulation) for the tunnel device workaround and [how to handle WireGuard checksums](offloads.md#in-kernel-wireguard).
 
 ## Platform Support
 

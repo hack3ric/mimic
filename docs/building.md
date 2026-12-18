@@ -2,7 +2,7 @@
 
 ## Dependencies
 
-- **Linux kernel**: [as mentioned in Getting Started](getting-started.md#platform-support), along with its headers: `` apt install linux-{image,headers}-$(uname -r) `` on Debian or similar
+- **Linux kernel**: [as mentioned in Getting Started](getting-started.md#platform-support), with matching kernel headers for builds that include the Mimic module: `` apt install linux-{image,headers}-$(uname -r) `` on Debian or similar
 - **GNU make**
 - **Clang**: version >= 15
 - **GCC** (if kernel is built using it)
@@ -27,9 +27,14 @@ Additionally, [checksum hacks](checksum-hacks.md) can be specified:
 
 ```console
 $ make CHECKSUM_HACK=kfunc  # This is the default
+$ make build CHECKSUM_HACK=tc  # Experimental, skips the Mimic kernel module
 $ make CHECKSUM_HACK=kprobe
 $ make CHECKSUM_HACK=kprobe NO_CORE=1  # For kernels without BTF
 ```
+
+For the [TC checksum backend](checksum-hacks.md#tc-checksum-action), run
+`sudo out/mimic run lo --check` after building. Use `sudo make test CHECKSUM_HACK=tc`
+to test the same backend. Plain `make test` switches back to the default build.
 
 `NO_CORE=1` disables CO-RE relocations while retaining the program's BTF function
 metadata required by `bpf_loop()` callbacks. `STRIP_BTF_EXT=1` remains a legacy

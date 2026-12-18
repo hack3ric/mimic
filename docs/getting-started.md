@@ -42,6 +42,8 @@ Restart the service to change `link_type`, `xdp_mode` or `use_libxdp`. See [Relo
 
 *If you plan to use the [systemd service](#systemd), skip these steps.*
 
+Skip this step if you built the experimental [TC checksum backend](checksum-hacks.md#tc-checksum-action).
+
 Mimic's kernel module provides lower-level access of network packets for eBPF programs. If you use packaged version of Mimic, DKMS should compile it against current kernel automatically:
 
 ```console

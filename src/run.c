@@ -112,6 +112,9 @@ const struct argp run_argp = {
 
 static int tc_detach_owned(const struct bpf_tc_hook* hook, const struct bpf_tc_opts* attached) {
   // The handle may have been reused. TC has no atomic compare-and-detach.
+#ifdef MIMIC_CHECKSUM_HACK_tc
+  return tc_csum_detach_owned(hook->ifindex, attached);
+#else
   struct bpf_tc_opts current = {
     .sz = sizeof(current), .handle = attached->handle, .priority = attached->priority};
   int err = bpf_tc_query(hook, &current);
@@ -122,6 +125,7 @@ static int tc_detach_owned(const struct bpf_tc_hook* hook, const struct bpf_tc_o
   // Destroying the shared egress hook would also flush unrelated filters.
   current.prog_id = 0;
   return bpf_tc_detach(hook, &current);
+#endif
 }
 
 static inline int tc_hook_create_attach(struct bpf_tc_hook* hook, struct bpf_tc_opts* opts,
@@ -133,7 +137,12 @@ static inline int tc_hook_create_attach(struct bpf_tc_hook* hook, struct bpf_tc_
     ret(retcode, "failed to create TC egress hook: %s", strerror(-retcode));
   }
   opts->prog_fd = bpf_program__fd(prog);
-  try(bpf_tc_attach(hook, opts), _("failed to attach to TC egress hook: %s"), strret);
+#ifdef MIMIC_CHECKSUM_HACK_tc
+  retcode = tc_csum_attach(hook->ifindex, opts);
+#else
+  retcode = bpf_tc_attach(hook, opts);
+#endif
+  try(retcode, _("failed to attach to TC egress hook: %s"), strret);
   return 0;
 }
 
@@ -494,6 +503,7 @@ static int do_routine(int conns_fd, int update_fd, struct interface iface, __u64
   _get_id(map, map, _name, _("failed to get fd of map '%s': %s"), \
           _("failed to get info of map '%s': %s"))
 
+#ifndef MIMIC_CHECKSUM_HACK_tc
 static inline bool is_kmod_loaded() {
   FILE* modules raii(fclosep) = fopen("/proc/modules", "r");
   char buf[256];
@@ -501,6 +511,7 @@ static inline bool is_kmod_loaded() {
     if (strncmp("mimic ", buf, 6) == 0) return true;
   return false;
 }
+#endif
 
 static inline int terminate_all_conns(int mimic_conns_fd, struct interface iface) {
   if (mimic_conns_fd < 0) return 0;

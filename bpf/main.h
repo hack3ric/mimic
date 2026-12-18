@@ -39,6 +39,14 @@ extern struct mimic_rb_map {
   __uint(max_entries, 1 << 20);
 } mimic_rb;
 
+// act_bpf maps UNSPEC to its configured default (STOLEN). Returning STOLEN
+// directly would fall through to another classifier and leak the original UDP packet.
+#ifdef MIMIC_CHECKSUM_HACK_tc
+#define MIMIC_CONSUME TC_ACT_UNSPEC
+#else
+#define MIMIC_CONSUME TC_ACT_STOLEN
+#endif
+
 #define IPV4_CSUM_OFF (offsetof(struct iphdr, check))
 #define TCP_UDP_HEADER_DIFF (sizeof(struct tcphdr) - sizeof(struct udphdr))
 #define MAX_RESERVE_LEN (TCP_UDP_HEADER_DIFF + MAX_PADDING_LEN)
@@ -206,10 +214,12 @@ static inline bool ipv6_is_ext(__u8 nexthdr) {
 // Return the field that names the transport protocol. IPv6 payload_len includes
 // the extension headers, so callers also need their combined length.
 static __always_inline __u8* ipv6_transport_proto(struct ipv6hdr* ipv6, void* data_end,
-                                                  __u32* ext_len) {
+                                                  __u32* ext_len, bool tc_csum) {
   __u8* next = &ipv6->nexthdr;
   __u32 len = 0;
   for (int i = 0; i < 8 && ipv6_is_ext(*next); i++) {
+    // act_csum stops at fragment (including atomic) and mobility headers.
+    if (tc_csum && (*next == IPPROTO_FRAGMENT || *next == IPPROTO_MH)) break;
     struct ipv6_opt_hdr* opt = (void*)(ipv6 + 1) + len;
     if ((void*)opt + 8 > data_end) return NULL;
     if (*next == IPPROTO_FRAGMENT) {
