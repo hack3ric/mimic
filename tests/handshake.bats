@@ -1,8 +1,8 @@
 #!/usr/bin/env bats
 
-BATS_NO_PARALLELIZE_WITHIN_FILE=true
+export BATS_NO_PARALLELIZE_WITHIN_FILE=true
 TEST_NETWORK_ID="Mhand"
-load env/switch
+source "$BATS_TEST_DIRNAME/env/switch.bash"
 
 setup_file() {
   [ "$UID" -eq 0 ] || skip
@@ -53,10 +53,10 @@ wait_for_log() {
 start_pair() {
   local endpoint=$1 retries=$2
   "${server[@]}" "$mimic" run "${veth[1]}" -flocal="$endpoint,handshake=0:$retries" \
-    $MIMIC_TEST_EXTRA_ARGS >"$log" 2>&1 &
+    "${mimic_test_args[@]}" >"$log" 2>&1 &
   pids+=("$!")
   "${client[@]}" "$mimic" run "${veth[0]}" -fremote="$endpoint,handshake=15:0" \
-    $MIMIC_TEST_EXTRA_ARGS >"$BATS_TEST_TMPDIR/client.log" 2>&1 &
+    "${mimic_test_args[@]}" >"$BATS_TEST_TMPDIR/client.log" 2>&1 &
   pids+=("$!")
   wait_for_log "$log" "successfully deployed"
   wait_for_log "$BATS_TEST_TMPDIR/client.log" "successfully deployed"

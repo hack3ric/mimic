@@ -22,13 +22,13 @@ Usage:
 
 Options:
   --kernel-revision SHA  Use an exact kernel commit instead of resolving its branch
-  --jobs N              Container build parallelism (default: 2)
-  --cpus N              Guest CPUs (default: 2)
-  --mem SIZE            Guest RAM, e.g. 4G or 1024M (default: 4G)
-  --ssh-port PORT       Host SSH forwarding port (default: 2222)
-  --keep-vm             Retain the VM after checks, including failed checks
-  --resolve-only        Print JSON with kernel revision and Actions cache keys/paths
-  --help                Show this help
+  --jobs N               Container build parallelism (default: 2)
+  --cpus N               Guest CPUs (default: 2)
+  --mem SIZE             Guest RAM, e.g. 4G or 1024M (default: 4G)
+  --ssh-port PORT        Host SSH forwarding port (default: 2222)
+  --keep-vm              Retain the VM after checks, including failed checks
+  --resolve-only         Print JSON with kernel revision and Actions cache keys/paths
+  --help                 Show this help
 
 Requires Linux amd64 and Docker or podman-docker. Builds and LVH/QEMU use containers.
 Compilers: 16 through 21. Builds are shared across kernels.

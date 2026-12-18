@@ -1,6 +1,6 @@
 #!/usr/bin/env bats
 
-load util
+source "$BATS_TEST_DIRNAME/util.bash"
 
 setup() {
   [ "$UID" -eq 0 ] || skip
@@ -52,7 +52,7 @@ add_egress_filter() {
     skip "IP-in-IP tunnels unavailable"
   ip -n "$ns" link set mtun0 up
   local check=(ip netns exec "$ns" "$BATS_TEST_DIRNAME/../out/mimic"
-    run mtun0 -xskb $MIMIC_TEST_EXTRA_ARGS --check)
+    run mtun0 -xskb "${mimic_test_args[@]}" --check)
 
   run "${check[@]}"
   [ "$status" -ne 0 ]
@@ -73,7 +73,7 @@ add_egress_filter() {
 
 @test "quiet and verbose flags control the startup overview and address logs" {
   ip -n "$ns" addr add 192.0.2.1/24 dev mstart0
-  local check=("${mimic[@]}" $MIMIC_TEST_EXTRA_ARGS -flocal=0.0.0.0:1234 --check)
+  local check=("${mimic[@]}" "${mimic_test_args[@]}" -flocal=0.0.0.0:1234 --check)
 
   run "${check[@]}" -q
   [ "$status" -eq 0 ]
@@ -87,7 +87,7 @@ add_egress_filter() {
 
 @test "check preserves an unrelated egress filter and removes only its own programs" {
   add_egress_filter 20
-  "${mimic[@]}" $MIMIC_TEST_EXTRA_ARGS --check
+  "${mimic[@]}" "${mimic_test_args[@]}" --check
   [ "$(egress_filters)" = "$before" ]
   ip -n "$ns" -details -json link show dev mstart0 | jq -e '.[0].xdp == null'
 }
@@ -107,7 +107,7 @@ add_egress_filter() {
 
 @test "check refuses an occupied TC handle and rolls back XDP" {
   add_egress_filter 1
-  run "${mimic[@]}" $MIMIC_TEST_EXTRA_ARGS --check
+  run "${mimic[@]}" "${mimic_test_args[@]}" --check
   [ "$status" -ne 0 ]
   [[ "$output" == *"failed to attach to TC egress hook"* ]]
   [ "$(egress_filters)" = "$before" ]

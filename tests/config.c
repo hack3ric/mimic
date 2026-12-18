@@ -1,5 +1,5 @@
 #include <assert.h>
-#include <errno.h>
+#include <errno.h>  // IWYU pragma: keep
 #include <stdlib.h>
 #include <unistd.h>
 

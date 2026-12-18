@@ -103,6 +103,9 @@ static void test_ipv4_fragments(struct mimic_bpf* skel, const struct conn_tuple*
   }
 }
 
+// Take the packed header by value so calc_csum reads aligned words.
+static __u16 ipv4_checksum(struct iphdr ip) { return csum_fold(calc_csum(&ip, sizeof(ip))); }
+
 static void test_ipv4_ingress_checksum(struct mimic_bpf* skel, const struct conn_tuple* key) {
   struct connection conn = conn_init(&DEFAULT_SETTINGS, 0);
   conn.state = CONN_ESTABLISHED;
@@ -127,12 +130,12 @@ static void test_ipv4_ingress_checksum(struct mimic_bpf* skel, const struct conn
   typeof(pkt) output;
   // Removing 20 bytes and changing the protocol reduces the header sum by 9.
   // Vary the IP ID to exercise a borrow, exact cancellation and a positive result.
-  __u16 base_id = csum_fold(calc_csum(&pkt.ip, sizeof(pkt.ip)));
+  __u16 base_id = ipv4_checksum(pkt.ip);
   const __u16 sums[] = {1, 9, 10};
   for (size_t i = 0; i < sizeof_array(sums); i++) {
     pkt.ip.id = htons(base_id + sums[i]);
     pkt.ip.check = htons(~sums[i]);
-    assert(csum_fold(calc_csum(&pkt.ip, sizeof(pkt.ip))) == 0);
+    assert(ipv4_checksum(pkt.ip) == 0);
     assert(bpf_map_update_elem(fd, key, &conn, BPF_ANY) == 0);
     LIBBPF_OPTS(bpf_test_run_opts, opts, .data_in = &pkt, .data_size_in = sizeof(pkt),
                 .data_out = &output, .data_size_out = sizeof(output));
@@ -140,7 +143,7 @@ static void test_ipv4_ingress_checksum(struct mimic_bpf* skel, const struct conn
     assert(opts.retval == XDP_PASS && output.ip.protocol == IPPROTO_UDP);
     __be16 check = output.ip.check;
     output.ip.check = 0;
-    assert(ntohs(check) == csum_fold(calc_csum(&output.ip, sizeof(output.ip))));
+    assert(ntohs(check) == ipv4_checksum(output.ip));
   }
 }
 

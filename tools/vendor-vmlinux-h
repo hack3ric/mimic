@@ -5,17 +5,20 @@ linux_ver=6.9.12
 linux_url="https://cdn.kernel.org/pub/linux/kernel/v${linux_ver%.*.*}.x/linux-$linux_ver.tar.xz"
 
 gen_vmlinux_h() {
-  local arch=($1)
+  local -a arches
+  read -r -a arches <<<"$1"
+  local arch=${arches[0]}
   local linux_arch=$2
   local bitness=$3
   local endianness=$4
-  local build_path="$(realpath out/build-$arch)"
+  local build_path
+  build_path=$(realpath "out/build-$arch")
 
   (
     cd out/linux-$linux_ver
-    rm -rf $build_path
-    mkdir $build_path
-    make O=$build_path LLVM=1 ARCH=$linux_arch tinyconfig
+    rm -rf "$build_path"
+    mkdir "$build_path"
+    make O="$build_path" LLVM=1 ARCH="$linux_arch" tinyconfig
     cat >>"$build_path/.config" <<EOF
 CONFIG_${bitness}BIT=y
 CONFIG_${endianness}_ENDIAN=y
@@ -27,8 +30,8 @@ CONFIG_BPF_SYSCALL=y
 CONFIG_NET=y
 CONFIG_INET=y
 EOF
-    make O=$build_path LLVM=1 ARCH=$linux_arch olddefconfig
-    make O=$build_path LLVM=1 ARCH=$linux_arch all -j$(nproc)
+    make O="$build_path" LLVM=1 ARCH="$linux_arch" olddefconfig
+    make O="$build_path" LLVM=1 ARCH="$linux_arch" all -j"$(nproc)"
   )
 
   mkdir -p bpf/vmlinux
@@ -37,9 +40,9 @@ EOF
 // Do not edit!
 
 EOF
-  /usr/sbin/bpftool btf dump file $build_path/vmlinux format c >bpf/vmlinux/$arch.h
-  echo -n "#elif defined(MIMIC_BPF_TARGET_ARCH_${arch[0]})" >>bpf/vmlinux.h
-  for _arch in ${arch[@]:1}; do
+  /usr/sbin/bpftool btf dump file "$build_path/vmlinux" format c >"bpf/vmlinux/$arch.h"
+  echo -n "#elif defined(MIMIC_BPF_TARGET_ARCH_$arch)" >>bpf/vmlinux.h
+  for _arch in "${arches[@]:1}"; do
     echo -n " || defined(MIMIC_BPF_TARGET_ARCH_$_arch)" >>bpf/vmlinux.h
   done
   echo >>bpf/vmlinux.h
@@ -47,7 +50,7 @@ EOF
 }
 
 [ -d out ] || mkdir out
-[ -f out/linux-$linux_ver.tar.xz ] || wget -O out/linux-$linux_ver.tar.xz $linux_url
+[ -f out/linux-$linux_ver.tar.xz ] || wget -O out/linux-$linux_ver.tar.xz "$linux_url"
 [ -d out/linux-$linux_ver ] || tar xf out/linux-$linux_ver.tar.xz -C out
 
 cat >bpf/vmlinux.h <<EOF

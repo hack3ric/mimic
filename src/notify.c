@@ -1,7 +1,7 @@
 // This file aims to provide readiness notification across multiple supervisors. Currently only
 // systemd is implemented.
 
-#include <errno.h>
+#include <errno.h>  // IWYU pragma: keep
 #include <stddef.h>
 #include <stdlib.h>
 #include <string.h>

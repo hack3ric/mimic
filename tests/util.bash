@@ -1,3 +1,7 @@
+# Split the test flags once for the Bats suites without expanding filename patterns.
+# shellcheck disable=SC2034
+read -r -a mimic_test_args <<<"${MIMIC_TEST_EXTRA_ARGS:-}"
+
 wait_for() {
   local attempts=$(($1 * 10)) i
   shift

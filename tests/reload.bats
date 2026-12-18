@@ -1,8 +1,8 @@
 #!/usr/bin/env bats
 
-BATS_NO_PARALLELIZE_WITHIN_FILE=true
+export BATS_NO_PARALLELIZE_WITHIN_FILE=true
 TEST_NETWORK_ID="Mreload"
-load env/switch
+source "$BATS_TEST_DIRNAME/env/switch.bash"
 
 setup_file() {
   [ "$UID" -eq 0 ] || skip
@@ -36,7 +36,7 @@ teardown() {
 }
 
 start_client() {
-  "${client[@]}" "$mimic" run "$client_if" -xskb $MIMIC_TEST_EXTRA_ARGS "$@" >"$log" 2>&1 &
+  "${client[@]}" "$mimic" run "$client_if" -xskb "${mimic_test_args[@]}" "$@" >"$log" 2>&1 &
   pid=$!
   pids+=("$pid")
   wait_for 20 grep -q "successfully deployed" "$log"
@@ -146,6 +146,7 @@ reload() {
 }
 
 @test "reload collects the worker when the launcher ignored SIGCHLD" {
+  # shellcheck disable=SC2030
   client+=(env --ignore-signal=CHLD)
   : >"$conf"
   start_client -F "$conf"
@@ -181,7 +182,7 @@ block_reload() {
   block_reload
   rm "$conf"
   echo "filter=local=$first:1005" >"$conf"
-  for i in {1..10}; do kill -HUP "$pid"; done
+  for _ in {1..10}; do kill -HUP "$pid"; done
   echo "filter=local=$first:1004" >&8
   exec 8>&-
   wait_for 20 reload_count "configuration reloaded" 2
@@ -192,15 +193,18 @@ block_reload() {
   wait_for 20 test ! -d "/proc/$pid"
   exec 8>&-
   wait "$pid"
+  # shellcheck disable=SC2030
   pids=()
 }
 
+# setup resets client and pids for every test.
+# shellcheck disable=SC2031
 @test "reload updates BPF tracing and preserves traffic until the last matching filter disappears" {
   local received="$BATS_TEST_TMPDIR/received" peer_log="$BATS_TEST_TMPDIR/peer.log"
   local port1 port2 before
   port1=$(generate_port)
   port2=$(generate_port)
-  "${server[@]}" "$mimic" run "${veth[1]}" -xskb $MIMIC_TEST_EXTRA_ARGS \
+  "${server[@]}" "$mimic" run "${veth[1]}" -xskb "${mimic_test_args[@]}" \
     -flocal="$second:$port2" >"$peer_log" 2>&1 &
   pids+=("$!")
   printf 'filter=local=%s:%s\nlog.verbosity=info\n' "$first" "$port1" >"$conf"
@@ -209,7 +213,7 @@ block_reload() {
   "${server[@]}" socat -u "udp4-recv:$port2" - >"$received" &
   pids+=("$!")
   # Wait for both sockets and the first handshake before measuring continuity.
-  for i in {1..60}; do
+  for _ in {1..60}; do
     echo before | "${client[@]}" socat -u - "udp4-sendto:$second:$port2,sourceport=$port1"
     sleep 0.2
     if grep -q before "$received"; then break; fi

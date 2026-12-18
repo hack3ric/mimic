@@ -1,6 +1,6 @@
 #!/usr/bin/env bats
 
-load util
+source "$BATS_TEST_DIRNAME/util.bash"
 
 setup() {
   [ "$UID" -eq 0 ] || skip

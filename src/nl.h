@@ -5,8 +5,6 @@
 #include <netinet/in.h>
 #include <stdbool.h>
 
-// #include "main.h"
-
 struct ip_delta_list {
   bool removed;
   struct in6_addr ip;

@@ -1,5 +1,5 @@
-BATS_TEST_RETRIES=2
-BATS_NO_PARALLELIZE_WITHIN_FILE=true
+export BATS_TEST_RETRIES=2
+export BATS_NO_PARALLELIZE_WITHIN_FILE=true
 
 : "${SLEEP_MULTIPLIER:=1}"
 if [ "$SLEEP_MULTIPLIER" -lt 1 ]; then
@@ -24,6 +24,8 @@ teardown() {
   wait "${mimic_pid[@]}"
 }
 
+# The calling suite sources either the switch or router environment.
+# shellcheck disable=SC2154
 setup_mimic_socat() {
   local port=("$(generate_port)" "$(generate_port)") i peer self_ip_port opposite_ip_port
 
@@ -38,7 +40,7 @@ setup_mimic_socat() {
     fi
 
     ip netns exec "${netns[i]}" "$BATS_TEST_DIRNAME/../out/mimic" \
-      run "${veth[i]}" -flocal="$self_ip_port" $MIMIC_TEST_EXTRA_ARGS &
+      run "${veth[i]}" -flocal="$self_ip_port" "${mimic_test_args[@]}" &
     mimic_pid[i]=$!
     echo "$! is mimic"
 

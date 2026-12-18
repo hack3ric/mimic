@@ -1,8 +1,8 @@
 #!/usr/bin/env bats
 
 TEST_NETWORK_ID="Mgeneral"
-load env/switch
-load traffic
+source "$BATS_TEST_DIRNAME/env/switch.bash"
+source "$BATS_TEST_DIRNAME/traffic.bash"
 
 setup_file() {
   [ "$UID" -eq 0 ] || skip
@@ -27,11 +27,11 @@ teardown_file() {
 }
 
 test_traffic() {
-  local expected="$BATS_TEST_TMPDIR/expected" i
+  local expected="$BATS_TEST_TMPDIR/expected"
   setup_mimic_socat "$1"
 
   # Compare the initial burst before bidirectional traffic changes the output.
-  for i in {1..6}; do
+  for _ in {1..6}; do
     head -c "$((1 + SRANDOM % 1400))" /dev/urandom | tee -a "$expected" >>"${fifo[0]}"
   done
   sleep "$SLEEP_MULTIPLIER"
