@@ -23,7 +23,7 @@ ifneq ($(NO_CORE),)
 BPF_CFLAGS += -DBPF_NO_PRESERVE_ACCESS_INDEX
 endif
 
-ifneq ($(filter bpf-gcc,$(notdir $(BPF_CC))),)
+ifneq ($(filter bpf%-gcc,$(notdir $(BPF_CC))),)
 BPF_CFLAGS += -mcpu=v3 -gbtf $(if $(NO_CORE),-mno-co-re,-mco-re) -isystem /usr/include
 # The unused arena kfunc prototypes use Clang's address_space attribute.
 BPF_CFLAGS += -DBPF_NO_KFUNC_PROTOTYPES
