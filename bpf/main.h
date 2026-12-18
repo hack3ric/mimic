@@ -39,10 +39,6 @@ extern struct mimic_rb_map {
   __uint(max_entries, 1 << 20);
 } mimic_rb;
 
-// act_bpf maps UNSPEC to its configured default (STOLEN). Returning STOLEN
-// directly would fall through to another classifier and leak the original UDP packet.
-#define MIMIC_CONSUME TC_ACT_UNSPEC
-
 #define IPV4_CSUM_OFF (offsetof(struct iphdr, check))
 #define TCP_UDP_HEADER_DIFF (sizeof(struct tcphdr) - sizeof(struct udphdr))
 #define MAX_RESERVE_LEN (TCP_UDP_HEADER_DIFF + MAX_PADDING_LEN)

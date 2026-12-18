@@ -100,7 +100,7 @@ int egress_handler(struct __sk_buff* skb) {
   struct conn_tuple conn_key = gen_conn_key(QUARTET_UDP);
   struct connection* conn = bpf_map_lookup_elem(&mimic_conns, &conn_key);
   if (unlikely(!conn)) {
-    if (settings->handshake.interval == 0) return MIMIC_CONSUME;  // passive mode
+    if (settings->handshake.interval == 0) return TC_ACT_UNSPEC;  // passive mode
     struct connection conn_value = conn_init(settings, tstamp);
     // Another CPU may already have created the connection.
     bpf_map_update_elem(&mimic_conns, &conn_key, &conn_value, BPF_NOEXIST);
@@ -136,7 +136,7 @@ int egress_handler(struct __sk_buff* skb) {
         // TODO: send control packet directly by mangling current packet when "critical". Wonder if
         // this would have any effect though.
         send_ctrl_packet(&conn_key, flags, seq, ack_seq, conn->window);
-        if (critical) return MIMIC_CONSUME;
+        if (critical) return TC_ACT_UNSPEC;
         bpf_spin_lock(&conn->lock);
         if (unlikely(conn->retiring || conn->state != CONN_ESTABLISHED)) {
           bpf_spin_unlock(&conn->lock);
@@ -147,7 +147,7 @@ int egress_handler(struct __sk_buff* skb) {
       }
       if (conn->peer_window < payload_len + padding) {
         bpf_spin_unlock(&conn->lock);
-        return MIMIC_CONSUME;
+        return TC_ACT_UNSPEC;
       }
     }
     conn->peer_window -= payload_len + padding;
@@ -159,12 +159,12 @@ int egress_handler(struct __sk_buff* skb) {
       __u32 cooldown = conn_cooldown(conn);
       if (cooldown && time_diff(SECOND, tstamp, conn->retry_tstamp) < cooldown) {
         bpf_spin_unlock(&conn->lock);
-        return MIMIC_CONSUME;
+        return TC_ACT_UNSPEC;
       }
       // An idle connection may have outlived its original filter settings.
       if (settings->handshake.interval == 0) {
         bpf_spin_unlock(&conn->lock);
-        return MIMIC_CONSUME;
+        return TC_ACT_UNSPEC;
       }
       conn->settings = *settings;
       conn->state = CONN_SYN_SENT;
