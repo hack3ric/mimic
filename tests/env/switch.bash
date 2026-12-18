@@ -48,7 +48,9 @@ switch_env_setup() {
     ip link set "${veth[$_i]}" master "$br"
 
     ip -n "${netns[$_i]}" addr add dev "${veth[$_i]}" "${veth_ipv4[$_i]}"
-    ip -n "${netns[$_i]}" addr add dev "${veth[$_i]}" "${veth_ipv6[$_i]}"
+    # These addresses are unique on the isolated bridge. A tentative veth address
+    # lets Linux select the WireGuard address as the source for its own endpoint.
+    ip -n "${netns[$_i]}" addr add dev "${veth[$_i]}" "${veth_ipv6[$_i]}" nodad
     [ "$no_offload" != true ] || ip netns exec "${netns[$_i]}" ethtool -K "${veth[$_i]}" tx off
 
     if [ -n "$mtu" ]; then
@@ -66,7 +68,7 @@ switch_env_setup() {
     for _i in {0..1}; do
       ip -n "${netns[$_i]}" link add "wg-${veth[$_i]}" type wireguard
       ip -n "${netns[$_i]}" addr add dev "wg-${veth[$_i]}" "${wg_ipv4[$_i]}"
-      ip -n "${netns[$_i]}" addr add dev "wg-${veth[$_i]}" "${wg_ipv6[$_i]}"
+      ip -n "${netns[$_i]}" addr add dev "wg-${veth[$_i]}" "${wg_ipv6[$_i]}" nodad
 
       ip netns exec "${netns[$_i]}" wg set "wg-${veth[$_i]}" \
         listen-port "${wg_port[$_i]}" \
@@ -96,8 +98,9 @@ switch_env_cleanup() (
   set +e
   ip link del "$br"
   for _i in {0..1}; do
-    ip netns del "${netns[$_i]}"
+    # Removing the namespace can also remove the veth pair asynchronously.
     ip link del "${veth[$_i]}" 2>/dev/null
+    ip netns del "${netns[$_i]}"
   done
 )
 
