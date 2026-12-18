@@ -16,7 +16,7 @@ static inline int mangle_data(struct __sk_buff* skb, __u16 offset, __u32 padding
   __u32 buf[(MAX_RESERVE_LEN + 3) / 4] = {};
   __u32 copy_len = min(data_len, reserve_len);
 
-  if (likely(copy_len > 0 && copy_len <= MAX_RESERVE_LEN)) {
+  if (likely(valid_copy_len(copy_len))) {
     copy_len = nonzero_len(copy_len);
     try_shot(bpf_skb_load_bytes(skb, offset, buf, copy_len));
     try_shot(bpf_skb_store_bytes(skb, skb->len - copy_len, buf, copy_len, 0));
@@ -24,7 +24,7 @@ static inline int mangle_data(struct __sk_buff* skb, __u16 offset, __u32 padding
 
   if (padding_len > 0) {
     padding_len = nonzero_len(padding_len);
-    padding_len = min(padding_len, MAX_PADDING_LEN);
+    padding_len = min(padding_len, (__u32)MAX_PADDING_LEN);
 
     for (size_t i = 0; i < (padding_len + 3) / 4; i++) buf[i] = bpf_get_prandom_u32();
     try_shot(bpf_skb_store_bytes(skb, offset + TCP_UDP_HEADER_DIFF, buf, padding_len, 0));

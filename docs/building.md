@@ -26,6 +26,24 @@ For kernels without BTF, use `make NO_CORE=1`. This disables CO-RE relocations
 while retaining the BTF function metadata required by `bpf_loop()` callbacks.
 `STRIP_BTF_EXT=1` remains a legacy alias for `NO_CORE=1`.
 
+## Experimental GCC BPF build
+
+Clang remains the default. To try the GCC BPF backend, install the BPF
+cross-compiler and assembler (Debian packages `gcc-bpf` and `binutils-bpf`).
+Keep the native compiler for the CLI. Run the checks on the target kernel.
+
+```console
+$ make build test-helpers BPF_CC=bpf-gcc
+$ sudo out/mimic run lo --check
+$ sudo env MIMIC_TEST_BTF=/dev/null out/test-pktbuf-bpf
+```
+
+This build uses `NO_CORE=1` because GCC ignores the Clang attribute pragma in
+the generated kernel headers. It keeps the BTF function information needed
+by callbacks. GCC 14.2 and 16.2 passed these checks on x86-64 Debian Linux
+6.12.121. Both failed verification on Debian Linux 6.1.176. Use Clang for
+CO-RE or Linux 6.1. Other GCC versions and architectures are untested.
+
 ## Building Distro Packages
 
 Arch Linux users can use `mimic-bpf` or `mimic-bpf-git` packages in AUR:

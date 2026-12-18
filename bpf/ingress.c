@@ -28,7 +28,7 @@ static inline int restore_data(struct xdp_md* xdp, __u16 offset, __u32 buf_len, 
 
   if (padding_len > 0) {
     padding_len = nonzero_len(padding_len);
-    padding_len = min(padding_len, MAX_PADDING_LEN);
+    padding_len = min(padding_len, (__u32)MAX_PADDING_LEN);
 
     try_drop(bpf_xdp_load_bytes(xdp, offset, buf, padding_len));
     *csum_diff = bpf_csum_diff((__be32*)buf, round_to_mul(padding_len, 4), NULL, 0, *csum_diff);
@@ -36,7 +36,7 @@ static inline int restore_data(struct xdp_md* xdp, __u16 offset, __u32 buf_len, 
     __builtin_memset(buf, 0, sizeof(buf));
   }
 
-  if (likely(copy_len > 0 && copy_len <= MAX_RESERVE_LEN)) {
+  if (likely(valid_copy_len(copy_len))) {
     copy_len = nonzero_len(copy_len);
     try_drop(bpf_xdp_load_bytes(xdp, buf_len - copy_len, buf + 1, copy_len));
     try_drop(bpf_xdp_store_bytes(xdp, offset - TCP_UDP_HEADER_DIFF, buf + 1, copy_len));

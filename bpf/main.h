@@ -49,18 +49,20 @@ struct ph_part {
   __be16 len;
 } __attribute__((packed));
 
+// Pass the direction explicitly. Testing a packet pointer for NULL can make GCC
+// reuse the pointer as a scalar zero on a path the verifier still explores.
 // clang-format off
-#define QUARTET_DEF struct iphdr* ipv4, struct ipv6hdr* ipv6, struct udphdr* udp, struct tcphdr* tcp
-#define QUARTET_UDP ipv4, ipv6, udp, NULL
-#define QUARTET_TCP ipv4, ipv6, NULL, tcp
+#define QUARTET_DEF bool outgoing, struct iphdr* ipv4, struct ipv6hdr* ipv6, __be16 src, __be16 dst
+#define QUARTET_UDP true, ipv4, ipv6, udp->source, udp->dest
+#define QUARTET_TCP false, ipv4, ipv6, tcp->source, tcp->dest
 // clang-format on
 
 static __always_inline struct filter_settings* matches_whitelist(QUARTET_DEF) {
   struct filter local = {}, remote = {};
-  local.origin = udp ? O_LOCAL : O_REMOTE;
-  remote.origin = udp ? O_REMOTE : O_LOCAL;
-  local.port = udp ? ntohs(udp->source) : tcp ? ntohs(tcp->source) : 0;
-  remote.port = udp ? ntohs(udp->dest) : tcp ? ntohs(tcp->dest) : 0;
+  local.origin = outgoing ? O_LOCAL : O_REMOTE;
+  remote.origin = outgoing ? O_REMOTE : O_LOCAL;
+  local.port = ntohs(src);
+  remote.port = ntohs(dst);
   local.ip = ipv4 ? ipv4_mapped(ipv4->saddr) : ipv6 ? ipv6->saddr : IP_ANY;
   remote.ip = ipv4 ? ipv4_mapped(ipv4->daddr) : ipv6 ? ipv6->daddr : IP_ANY;
 
@@ -74,11 +76,11 @@ static __always_inline struct filter_settings* matches_whitelist(QUARTET_DEF) {
 
 static __always_inline struct conn_tuple gen_conn_key(QUARTET_DEF) {
   struct conn_tuple key = {};
-  key.local_port = udp ? ntohs(udp->source) : tcp ? ntohs(tcp->dest) : 0;
-  key.remote_port = udp ? ntohs(udp->dest) : tcp ? ntohs(tcp->source) : 0;
+  key.local_port = ntohs(outgoing ? src : dst);
+  key.remote_port = ntohs(outgoing ? dst : src);
   key.local = ipv4 ? ipv4_mapped(ipv4->saddr) : ipv6 ? ipv6->saddr : IP_ANY;
   key.remote = ipv4 ? ipv4_mapped(ipv4->daddr) : ipv6 ? ipv6->daddr : IP_ANY;
-  if (tcp) swap(key.local, key.remote);
+  if (!outgoing) swap(key.local, key.remote);
   return key;
 }
 
@@ -134,7 +136,9 @@ static __always_inline struct rb_item* reserve_pktbuf(struct connection* conn) {
 }
 
 static __always_inline bool ringbuf_reserved(struct rb_item* item) {
-  bool reserved = item != NULL;
+  // A direct conversion to bool can produce arithmetic on a nullable pointer in GCC.
+  if (!item) return false;
+  bool reserved = true;
   // Linux 6.1 explores both sides of a repeated null check on PTR_TO_MEM,
   // even after the first check proved the reservation non-null. Keep that
   // first result as a scalar so later ownership checks cannot leak a reference.
@@ -226,6 +230,14 @@ static __always_inline __u8* ipv6_transport_proto(struct ipv6hdr* ipv6, void* da
   if (len > ntohs(ipv6->payload_len)) return NULL;
   *ext_len = len;
   return next;
+}
+
+// Keep the two bounds separate. GCC otherwise checks len - 1, leaving
+// the original helper argument without an upper bound in the verifier.
+static __always_inline bool valid_copy_len(__u32 len) {
+  if (!len) return false;
+  barrier_var(len);
+  return len <= MAX_RESERVE_LEN;
 }
 
 // Call only after checking len != 0. The barrier keeps Clang from folding

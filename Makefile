@@ -14,10 +14,22 @@ mimic_link_libs := -lbpf
 BPF_CC ?= clang
 BPFTOOL ?= /usr/sbin/bpftool
 
-# -g is required (by Clang) to generate BTF
-# for bpf-gcc, use -mcpu=v3 -gbtf -mco-re -O2
+ifneq ($(filter bpf-gcc,$(notdir $(BPF_CC))),)
+# GCC ignores vmlinux.h's Clang preserve_access_index pragma.
+NO_CORE ?= 1
+BPF_CFLAGS += -mcpu=v3 -gbtf -mno-co-re -isystem /usr/include
+ifeq ($(shell $(BPF_CC) -dumpversion | cut -d. -f1),14)
+# Avoid partial inlining without function BTF and 32-bit length checks.
+BPF_CFLAGS += -O1 -mno-jmp32 -Wno-attributes
+else
+# Keep scalar loop counters and explicit loop bounds visible to the verifier.
+BPF_CFLAGS += -O2 -fno-ivopts -fno-unroll-loops -fno-unroll-all-loops
+endif
+else
+# Clang needs -g to generate BTF.
 BPF_TARGET ?= bpf
 BPF_CFLAGS += --target=$(BPF_TARGET) -mcpu=v3 -g -O2
+endif
 
 BPF_CFLAGS += -iquote. -Wall -Wextra -std=gnu99
 CFLAGS += -iquote. -Wall -Wextra -std=gnu99
