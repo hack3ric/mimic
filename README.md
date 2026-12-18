@@ -14,6 +14,8 @@ Install from official Debian repository (>= 13, though version may not be the ne
 
 On Arch Linux, build and install the PKGBUILD `mimic-bpf` or `mimic-bpf-git` from AUR.
 
+If you're installing **Mimic 0.7.2 or earlier**, see [Kernel module for older releases](docs/getting-started.md#kernel-module-for-older-releases).
+
 For Debian 12 (bookworm), Debian 13 (trixie) and Ubuntu 24.04 (noble), download `<codename>_mimic_<ver>_<arch>.deb` from [GitHub releases](https://github.com/hack3ric/mimic/releases). Choose the file for your distribution and architecture, then install it and check deployment on loopback.
 
 ```console

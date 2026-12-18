@@ -13,6 +13,16 @@ Mimic requires Linux 6.1 or later for BPF [dynptrs](https://lwn.net/Articles/910
 
 Run `sudo mimic run lo --check` to verify that Mimic can attach both programs on loopback. See [OpenWrt support](openwrt.md) for custom images.
 
+### Kernel module for older releases
+
+Mimic **0.7.2 and earlier** require the `mimic` kernel module. Newer versions use the kernel's TC checksum action instead.
+
+For Debian and Ubuntu packages from GitHub, install both `mimic` and `mimic-dkms` from the same release. Choose the files for your distribution and architecture.
+
+The packaged systemd service loads the module automatically. If you run the CLI directly, run `sudo modprobe mimic` first.
+
+If you build from source, follow your release's instructions for loading the module, such as the [0.7.2 kernel module instructions](https://github.com/hack3ric/mimic/blob/v0.7.2/docs/getting-started.md#kernel-module).
+
 ## Running Mimic
 
 Deploying Mimic does not require changing much of your existing configuration, as it directly interacts with packets in their ingress and egress paths, acting as a transparent overlay. You can keep the same IP and port number of the UDP sockets at both ends, and just need to make sure the binding network interface and filters are set up correctly.
