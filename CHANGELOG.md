@@ -1,8 +1,12 @@
 # Changelog for Mimic
 
-## Unreleased
+## 0.7.2 (2026-12-18)
 
-- Reload filters, connection defaults and logging with SIGHUP or `systemctl reload mimic@<interface>` while preserving connections that still match ([#37](https://github.com/hack3ric/mimic/issues/37)).
+- Reload filters, connection defaults and logging with SIGHUP or `systemctl reload mimic@<interface>` without dropping connections that still match ([#37](https://github.com/hack3ric/mimic/issues/37))
+- Preserve other TC and XDP programs when Mimic starts and stops
+- Run the systemd service as root ([#39](https://github.com/hack3ric/mimic/issues/39))
+- Require `--link-type` or `link_type` for interfaces Mimic can't identify
+- A ton of fixes for packet checksums, random padding, IPv6, handshake buffering and keepalive timeouts
 
 ## 0.7.1 (2026-06-04)
 
