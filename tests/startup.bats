@@ -1,6 +1,6 @@
 #!/usr/bin/env bats
 
-source "$BATS_TEST_DIRNAME/util.bash"
+source "$BATS_TEST_DIRNAME/util.sh"
 
 setup() {
   [ "$UID" -eq 0 ] || skip

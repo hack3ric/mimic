@@ -1,8 +1,8 @@
 #!/usr/bin/env bats
 
 TEST_NETWORK_ID="Mconntr"
-source "$BATS_TEST_DIRNAME/env/router.bash"
-source "$BATS_TEST_DIRNAME/traffic.bash"
+source "$BATS_TEST_DIRNAME/env/router.sh"
+source "$BATS_TEST_DIRNAME/traffic.sh"
 
 setup_file() {
   [ "$UID" -eq 0 ] || skip

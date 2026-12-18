@@ -1,8 +1,8 @@
 #!/usr/bin/env bats
 
 TEST_NETWORK_ID="Mgeneral"
-source "$BATS_TEST_DIRNAME/env/switch.bash"
-source "$BATS_TEST_DIRNAME/traffic.bash"
+source "$BATS_TEST_DIRNAME/env/switch.sh"
+source "$BATS_TEST_DIRNAME/traffic.sh"
 
 setup_file() {
   [ "$UID" -eq 0 ] || skip

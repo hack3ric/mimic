@@ -1,3 +1,5 @@
+#!/usr/bin/env bash
+
 # Split the test flags once for the Bats suites without expanding filename patterns.
 # shellcheck disable=SC2034
 read -r -a mimic_test_args <<<"${MIMIC_TEST_EXTRA_ARGS:-}"

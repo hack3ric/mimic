@@ -73,10 +73,10 @@ If you want to pass extra arguments to test frameworks, use:
 
 ```
 # bats tests/ <extra args for bats>
-# tests/bench.bash [clean|veth|wg|mimic] <extra args for iperf3>
+# tests/bench.sh [clean|veth|wg|mimic] <extra args for iperf3>
 ```
 
-First argument of `tests/bench.bash` allows users to also benchmark against virtual ETH interface and raw WireGuard. `mimic` (default if not specified) benchmarks against WireGuard through Mimic.
+First argument of `tests/bench.sh` allows users to also benchmark against virtual ETH interface and raw WireGuard. `mimic` (default if not specified) benchmarks against WireGuard through Mimic.
 
 ## Kernel and Clang checks in a VM
 

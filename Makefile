@@ -161,7 +161,7 @@ out/test-pass.bpf.o: tests/pass.bpf.c $(mimic_bpf_headers) $(use_system_vmlinux_
 
 .PHONY: bench
 bench: build-cli
-	tests/bench.bash
+	tests/bench.sh
 
 .PHONY: clean
 clean:

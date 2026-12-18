@@ -1,3 +1,5 @@
+#!/usr/bin/env bash
+
 export BATS_TEST_RETRIES=2
 export BATS_NO_PARALLELIZE_WITHIN_FILE=true
 

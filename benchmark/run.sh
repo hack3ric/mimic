@@ -4,7 +4,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 umask 077
 
 usage() {
-  echo "Usage: benchmark/run.bash [--vm] [direct wg udp2raw phantun mimic ...]"
+  echo "Usage: benchmark/run.sh [--vm] [direct wg udp2raw phantun mimic ...]"
 }
 
 vm=false
@@ -44,8 +44,8 @@ tmp=$(mktemp -d)
 declare -A work root key
 ssh_args=(-o BatchMode=yes -o ConnectTimeout=8 -o ServerAliveInterval=10
   -o ControlMaster=auto -o ControlPersist=60 -o "ControlPath=$tmp/%C")
-# shellcheck source=benchmark/vm.bash
-source benchmark/vm.bash
+# shellcheck source=benchmark/vm.sh
+source benchmark/vm.sh
 
 remote() {
   local role=$1 command wrapped
@@ -62,7 +62,7 @@ host() {
   local role=$1 dev=$1_dev addr=$1_ip peer=server_ip
   shift
   if [[ $role == server ]]; then peer=client_ip; fi
-  remote "$role" bash host.bash "$role" "${!dev}" "${!addr}" "${!peer}" "$@"
+  remote "$role" bash host.sh "$role" "${!dev}" "${!addr}" "${!peer}" "$@"
 }
 
 finish() {
@@ -130,7 +130,7 @@ for role in server client; do
   path=$(ssh "${ssh_args[@]}" "${!role}" "$mkwork")
   [[ $path =~ ^/tmp/mimic-bench\.[a-zA-Z0-9]+$ ]] || exit 1
   work[$role]=$path
-  remote "$role" tee host.bash <benchmark/host.bash >/dev/null
+  remote "$role" tee host.sh <benchmark/host.sh >/dev/null
   if [[ -f $tmp/src.tar.gz ]]; then remote "$role" tar xzf - <"$tmp/src.tar.gz"; fi
   echo "=== $role ===" >>"$run/environment.txt"
   host "$role" prepare "${scenarios[@]}" >>"$run/environment.txt"

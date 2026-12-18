@@ -49,7 +49,7 @@ The following shows how Mimic works visually:
 
 ## Benchmark
 
-Run `benchmark/run.bash --vm` with the default settings to repeat these tests. The [benchmark guide](benchmark/README.md) covers VM prerequisites, running on two existing Linux hosts and regenerating the tables.
+Run `benchmark/run.sh --vm` with the default settings to repeat these tests. The [benchmark guide](benchmark/README.md) covers VM prerequisites, running on two existing Linux hosts and regenerating the tables.
 
 ### Environment
 

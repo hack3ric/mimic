@@ -36,7 +36,7 @@ suite. Network namespace tests skip without root privileges. After building
 the helpers, run one suite with `sudo bats tests/startup.bats`.
 
 Group tests by feature in `tests/<feature>.bats`. Describe the expected
-behavior in each `@test` name. Reuse `tests/util.bash` and the network setups
+behavior in each `@test` name. Reuse `tests/util.sh` and the network setups
 in `tests/env/`. Add regression tests for non-trivial fixes. Prefer extending
 existing tests when practical. Avoid redundant coverage.. CI sets no coverage
 percentage.

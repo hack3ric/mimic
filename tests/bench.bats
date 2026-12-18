@@ -1,7 +1,7 @@
 #!/usr/bin/env bats
 
 TEST_NETWORK_ID="Mbench"
-source "$BATS_TEST_DIRNAME/env/switch.bash"
+source "$BATS_TEST_DIRNAME/env/switch.sh"
 
 teardown() {
   if [ "$UID" -eq 0 ]; then switch_env_cleanup; fi

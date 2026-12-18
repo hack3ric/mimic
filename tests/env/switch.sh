@@ -22,8 +22,8 @@ wg_ipv6_range=fc20::/64
 wg_ipv6=(fc20::{1..2}/64)
 
 _curdir=$(dirname "$(realpath "${BASH_SOURCE[0]}")")
-# shellcheck source=util.bash
-source "$_curdir/../util.bash"
+# shellcheck source=util.sh
+source "$_curdir/../util.sh"
 
 switch_env_setup() {
   for _i in "$@"; do

@@ -16,8 +16,8 @@ sudo pacman -S bash curl git openssh python qemu-system-x86 qemu-img cdrtools ut
 ```
 
 ```bash
-benchmark/run.bash --vm           # All five scenarios
-benchmark/run.bash --vm wg mimic  # WireGuard with and without Mimic
+benchmark/run.sh --vm           # All five scenarios
+benchmark/run.sh --vm wg mimic  # WireGuard with and without Mimic
 ```
 
 The first run prepares and caches a Debian 13 image. Each run starts two
@@ -31,13 +31,13 @@ using [config.example](config.example) as a template.
 
 Use two dedicated Linux hosts with key-based SSH, root or passwordless sudo,
 and an IPv4 link with MTU 1500. Install the tools for your selected scenarios
-(see [provision.bash](provision.bash) and [Mimic build dependencies](../docs/building.md)).
+(see [provision.sh](provision.sh) and [Mimic build dependencies](../docs/building.md)).
 Phantun requires IPv4 forwarding on both hosts.
 
 ```bash
 cp benchmark/config.example benchmark/config
 # Edit the SSH hosts, IPv4 addresses and interfaces in benchmark/config.
-benchmark/run.bash
+benchmark/run.sh
 ```
 
 ## Results

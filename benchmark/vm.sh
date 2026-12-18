@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Sourced by run.bash. Only vm_start changes the SSH targets.
+# Sourced by run.sh. Only vm_start changes the SSH targets.
 # shellcheck disable=SC2154
 vm_pids=()
 staging=
@@ -72,7 +72,7 @@ vm_prepare() {
   local image=debian-13-generic-amd64-$release.qcow2
   local digest=57c43b80ddfa1d097bbc97d4cade1b13e6804bbd292e529354a5abe492e43a4f9b215f38ec6229cd517621caa2970fba7905a3df5b7869de26faa42e5ad77795
   local cache=$PWD/.cache/benchmark key
-  key=$(sha256sum benchmark/provision.bash | cut -d' ' -f1)
+  key=$(sha256sum benchmark/provision.sh | cut -d' ' -f1)
   base="$cache/${digest:0:16}-$key.qcow2"
   echo "VM image $image sha512=$digest provision=$key" >>"$run/environment.txt"
   if [[ -f $base && -f $cache/$image ]]; then return; fi
@@ -90,7 +90,7 @@ vm_prepare() {
   qemu-img create -q -f qcow2 -F qcow2 -b "$cache/$image" "$staging" 12G
   vm_boot prepare 2221 "$staging" 0
   vm_ready prepare "${vm_pids[0]}"
-  ssh -F "$tmp/ssh.conf" prepare 'sudo bash -se' <benchmark/provision.bash \
+  ssh -F "$tmp/ssh.conf" prepare 'sudo bash -se' <benchmark/provision.sh \
     >"$run/logs/provision.log" 2>&1
   ssh -F "$tmp/ssh.conf" prepare 'sudo systemctl poweroff'
   vm_shutdown

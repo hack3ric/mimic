@@ -32,8 +32,8 @@ wg_ipv6_range=fc21::/64
 wg_ipv6=(fc21::{1..2}/64)
 
 _curdir=$(dirname "$(realpath "${BASH_SOURCE[0]}")")
-# shellcheck source=../util.bash
-source "$_curdir/../util.bash"
+# shellcheck source=../util.sh
+source "$_curdir/../util.sh"
 
 router_env_setup() {
   for _i in "$@"; do

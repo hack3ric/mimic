@@ -2,7 +2,7 @@
 set -e
 
 __curdir=$(dirname "$(realpath "${BASH_SOURCE[0]}")")
-source "$__curdir/env/switch.bash"
+source "$__curdir/env/switch.sh"
 
 setup() {
   switch_env_setup --wg --wg-v6 --wg-mtu=1408

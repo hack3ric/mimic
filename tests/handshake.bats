@@ -2,7 +2,7 @@
 
 export BATS_NO_PARALLELIZE_WITHIN_FILE=true
 TEST_NETWORK_ID="Mhand"
-source "$BATS_TEST_DIRNAME/env/switch.bash"
+source "$BATS_TEST_DIRNAME/env/switch.sh"
 
 setup_file() {
   [ "$UID" -eq 0 ] || skip
