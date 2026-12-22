@@ -44,7 +44,7 @@ int send_ctrl_packet(struct conn_tuple* conn, __be32 flags, __u32 seq, __u32 ack
   return 0;
 }
 
-int store_packet(struct __sk_buff* skb, __u32 pkt_off, struct conn_tuple* key) {
+__hidden int store_packet(struct __sk_buff* skb, __u32 pkt_off, struct conn_tuple* key) {
   int retcode;
   __u32 data_len = skb->len - pkt_off;
   if (unlikely(!key || data_len > MAX_PACKET_SIZE)) return TC_ACT_SHOT;
