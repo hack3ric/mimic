@@ -62,6 +62,11 @@ start_pair() {
   wait_for_log "$BATS_TEST_TMPDIR/client.log" "successfully deployed"
 }
 
+start_receiver() {
+  "${server[@]}" socat -u "$1" - >"$2" &
+  pids+=("$!")
+}
+
 hold_final_ack() {
   local ip port
   ip=$(strip_ip_cidr "${veth_ipv4[1]}")
@@ -87,10 +92,30 @@ hold_final_ack() {
   local port received="$BATS_TEST_TMPDIR/received"
   port=$(generate_port)
   start_pair "[fe80::2]:$port" 3
-  "${server[@]}" socat -u "udp6-recv:$port" - >"$received" &
-  pids+=("$!")
+  start_receiver "udp6-recv:$port" "$received"
   echo test | "${client[@]}" socat -u - \
     "udp6-sendto:[fe80::2%${veth[0]}]:$port,bind=[fe80::1%${veth[0]}]"
   wait_for_log "$log" "connection established"
   wait_for 5 grep -qx test "$received"
+}
+
+@test "later TC filters see unmatched UDP and converted TCP but skip buffered UDP" {
+  local ip port pref received="$BATS_TEST_TMPDIR/received"
+  ip=$(strip_ip_cidr "${veth_ipv4[1]}")
+  port=$(generate_port)
+  start_pair "$ip:$port" 3
+  local tc=("${client[@]}" tc)
+  "${tc[@]}" filter add dev "${veth[0]}" egress protocol ip pref 20 flower ip_proto udp action pass
+  # Mimic sets PSH on one-byte datagrams, so handshake packets cannot satisfy this check.
+  "${tc[@]}" filter add dev "${veth[0]}" egress protocol ip pref 21 flower \
+    ip_proto tcp dst_port "$port" tcp_flags 0x08/0x08 action pass
+  start_receiver "udp4-recv:$port" "$received"
+  "${client[@]}" bash -c "printf u >/dev/udp/$ip/9"
+  "${client[@]}" bash -c "printf x >/dev/udp/$ip/$port"
+  wait_for_log "$log" "connection established"
+  wait_for 5 grep -qx x "$received"
+  for pref in 20 21; do
+    "${tc[@]}" -j -s filter show dev "${veth[0]}" egress pref "$pref" |
+      jq -e '[.[].options.actions[]?.stats.packets] == [1]'
+  done
 }

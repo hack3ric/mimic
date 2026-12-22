@@ -41,14 +41,14 @@ static __always_inline void* xdp_data_end(const struct xdp_md* ctx) {
 #define redecl_xdp(_type, _name, _off, _ctx, _ret) \
   redecl(_type, _name, _off, _ctx, _ret, xdp_data_end)
 
-#define redecl_ok(type, name, off, skb) redecl_skb(type, name, off, skb, TC_ACT_OK)
+#define redecl_continue(type, name, off, skb) redecl_skb(type, name, off, skb, MIMIC_TC_CONTINUE)
 #define redecl_shot(type, name, off, skb) redecl_skb(type, name, off, skb, TC_ACT_SHOT)
 #define redecl_pass(type, name, off, xdp) redecl_xdp(type, name, off, xdp, XDP_PASS)
 #define redecl_drop(type, name, off, xdp) redecl_xdp(type, name, off, xdp, XDP_DROP)
 
 #define decl_skb(type, name, off, ctx, ret) type* redecl_skb(type, name, off, ctx, ret)
 #define decl_xdp(type, name, off, ctx, ret) type* redecl_xdp(type, name, off, ctx, ret)
-#define decl_ok(type, name, off, skb) decl_skb(type, name, off, skb, TC_ACT_OK)
+#define decl_continue(type, name, off, skb) decl_skb(type, name, off, skb, MIMIC_TC_CONTINUE)
 #define decl_shot(type, name, off, skb) decl_skb(type, name, off, skb, TC_ACT_SHOT)
 #define decl_pass(type, name, off, xdp) decl_xdp(type, name, off, xdp, XDP_PASS)
 #define decl_drop(type, name, off, xdp) decl_xdp(type, name, off, xdp, XDP_DROP)

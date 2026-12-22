@@ -35,7 +35,7 @@ static void end_nest(struct tc_request* req, struct rtattr* nest) {
 static int add_actions(struct tc_request* req, int fd) {
   __u32 flags = TCA_CLS_FLAGS_SKIP_HW;
   struct tc_act_bpf bpf = {.action = TC_ACT_STOLEN};
-  struct tc_csum csum = {.action = TC_ACT_OK, .update_flags = TCA_CSUM_UPDATE_FLAG_TCP};
+  struct tc_csum csum = {.action = TC_ACT_UNSPEC, .update_flags = TCA_CSUM_UPDATE_FLAG_TCP};
   struct rtattr* options = put_attr(req, TCA_OPTIONS, NULL, 0);
   if (!options || !put_attr(req, TCA_MATCHALL_FLAGS, &flags, sizeof(flags))) return -EMSGSIZE;
   struct rtattr* actions = put_attr(req, TCA_MATCHALL_ACT, NULL, 0);

@@ -90,6 +90,10 @@
 
 #define UNUSED(x) (void)(x)
 
+// act_bpf maps unknown return values to TC_ACT_UNSPEC, continuing to later filters.
+// Returning TC_ACT_UNSPEC directly selects our configured default, TC_ACT_STOLEN.
+#define MIMIC_TC_CONTINUE (-2)
+
 #ifdef MIMIC_BPF
 
 // Some missing declaration of vmlinux.h

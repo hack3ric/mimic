@@ -55,31 +55,31 @@ int egress_handler(struct __sk_buff* skb) {
   switch (link_type) {
     case LINK_ETH:
       l2_end = ETH_HLEN;
-      decl_ok(struct ethhdr, eth, 0, skb);
+      decl_continue(struct ethhdr, eth, 0, skb);
       __u16 eth_proto = ntohs(eth->h_proto);
       switch (eth_proto) {
         case ETH_P_IP: redecl_shot(struct iphdr, ipv4, l2_end, skb); break;
         case ETH_P_IPV6: redecl_shot(struct ipv6hdr, ipv6, l2_end, skb); break;
-        default: return TC_ACT_OK;
+        default: return MIMIC_TC_CONTINUE;
       }
       break;
     case LINK_NONE:
       l2_end = 0;
-      redecl_ok(struct iphdr, ipv4, l2_end, skb);
+      redecl_continue(struct iphdr, ipv4, l2_end, skb);
       switch (ipv4->version) {
         case 4: break;
         case 6:
           ipv4 = NULL;
-          redecl_ok(struct ipv6hdr, ipv6, 0, skb);
+          redecl_continue(struct ipv6hdr, ipv6, 0, skb);
           break;
-        default: return TC_ACT_OK;
+        default: return MIMIC_TC_CONTINUE;
       }
       break;
     default: return TC_ACT_SHOT;
   }
 
   if (ipv4) {
-    if (ipv4_is_fragment(ipv4)) return TC_ACT_OK;
+    if (ipv4_is_fragment(ipv4)) return MIMIC_TC_CONTINUE;
     ip_end = l2_end + (ipv4->ihl << 2);
     ip_proto = ipv4->protocol;
   } else if (ipv6) {
@@ -90,13 +90,13 @@ int egress_handler(struct __sk_buff* skb) {
     ip_end = l2_end + sizeof(*ipv6) + ext_len;
   }
 
-  if (ip_proto != IPPROTO_UDP) return TC_ACT_OK;
-  decl_ok(struct udphdr, udp, ip_end, skb);
+  if (ip_proto != IPPROTO_UDP) return MIMIC_TC_CONTINUE;
+  decl_continue(struct udphdr, udp, ip_end, skb);
 
   __u64 tstamp = bpf_ktime_get_boot_ns();
 
   struct filter_settings* settings = matches_whitelist(QUARTET_UDP);
-  if (!settings) return TC_ACT_OK;
+  if (!settings) return MIMIC_TC_CONTINUE;
   struct conn_tuple conn_key = gen_conn_key(QUARTET_UDP);
   struct connection* conn = bpf_map_lookup_elem(&mimic_conns, &conn_key);
   if (unlikely(!conn)) {

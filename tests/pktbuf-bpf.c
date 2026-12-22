@@ -92,11 +92,12 @@ static void test_ipv4_fragments(struct mimic_bpf* skel, const struct conn_tuple*
     LIBBPF_OPTS(bpf_test_run_opts, opts, .data_in = &pkt, .data_size_in = sizeof(pkt),
                 .data_out = output, .data_size_out = sizeof(output));
     assert(bpf_prog_test_run_opts(prog, &opts) == 0);
-    assert(opts.retval == (ingress ? XDP_PASS : frag_off[i] == IP_DF ? TC_ACT_PIPE : TC_ACT_OK));
     if (frag_off[i] == IP_DF) {
+      assert(opts.retval == (ingress ? XDP_PASS : TC_ACT_PIPE));
       assert(output[offsetof(typeof(pkt), ip.protocol)] == (ingress ? IPPROTO_UDP : IPPROTO_TCP));
       continue;
     }
+    assert(opts.retval == (ingress ? XDP_PASS : (__u32)MIMIC_TC_CONTINUE));
     assert(opts.data_size_out == sizeof(pkt) && !memcmp(output, &pkt, sizeof(pkt)));
     assert(bpf_map_lookup_elem_flags(fd, key, &conn, BPF_F_LOCK) == 0);
     assert(conn.seq == 0 && conn.ack_seq == 0 && conn.retry_tstamp == 0);
@@ -297,7 +298,7 @@ static void test_ipv6_extensions(struct mimic_bpf* skel, int whitelist_fd, size_
     input.hdr.ip.nexthdr = skipped[i];
     tx.data_size_out = sizeof(wire);
     assert(bpf_prog_test_run_opts(bpf_program__fd(skel->progs.egress_handler), &tx) == 0);
-    assert(tx.retval == TC_ACT_OK && tx.data_size_out == input_len);
+    assert(tx.retval == (__u32)MIMIC_TC_CONTINUE && tx.data_size_out == input_len);
     assert(memcmp(&input, &wire, input_len) == 0);
   }
   // A fragment with more data to come cannot be translated in isolation.
@@ -305,7 +306,7 @@ static void test_ipv6_extensions(struct mimic_bpf* skel, int whitelist_fd, size_
   input.hdr.hop[3] = 1;
   tx.data_size_out = sizeof(wire);
   assert(bpf_prog_test_run_opts(bpf_program__fd(skel->progs.egress_handler), &tx) == 0);
-  assert(tx.retval == TC_ACT_OK && tx.data_size_out == input_len);
+  assert(tx.retval == (__u32)MIMIC_TC_CONTINUE && tx.data_size_out == input_len);
   assert(memcmp(&input, &wire, input_len) == 0);
 }
 
