@@ -31,7 +31,7 @@ Options:
   --help                 Show this help
 
 Requires Linux amd64 and Docker or podman-docker. Builds and LVH/QEMU use containers.
-Compilers: 16 through 21. Builds are shared across kernels.
+Builds are shared across kernels.
 Results: out/vm/RUN_ID/; reusable assets: .cache/vm/; binaries: out/vm-binaries/.
 EOF
 }
@@ -125,7 +125,11 @@ while (($#)); do
     case "$1" in
     --kernel) kernel=$2 ;;
     --kernel-revision) revision=$2 ;;
-    --clang) compilers=$2 ;;
+    --clang)
+      [[ $2 =~ ^[1-9][0-9]*(,[1-9][0-9]*)*$ ]] ||
+        die '--clang requires a comma-separated list of positive major versions'
+      compilers=$2
+      ;;
     --binaries-dir) binaries_dir=$2 ;;
     --jobs) jobs=$2 ;;
     --cpus) cpus=$2 ;;
@@ -162,18 +166,18 @@ if [[ ! $port =~ ^[1-9][0-9]{0,4}$ ]] || ((port > 65535)); then
 fi
 
 [[ -z $revision || $revision =~ ^[0-9a-f]{40}$ ]] || die 'kernel revision must be a full commit SHA'
-[[ -z $compilers || $compilers =~ ^(1[6-9]|2[01])(,(1[6-9]|2[01]))*$ ]] ||
-  die 'select Clang versions 16 through 21'
 
 if [[ $command != build ]]; then
-  [[ $kernel =~ ^(6\.(1|6|12|18)|bpf-next)$ ]] || die 'select kernel 6.1, 6.6, 6.12, 6.18, or bpf-next'
+  [[ -n $kernel ]] || die "$command requires --kernel"
+  # Kernel names are also used in cache paths passed to the guest over SSH.
+  [[ $kernel =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]] || die "invalid kernel name: $kernel"
   [[ $ci_matrix == false ]] || die '--ci-matrix is a build option'
 else
   [[ -z $kernel && -z $revision && -z $binaries_dir ]] || die 'build accepts --clang or --ci-matrix'
 
   if $ci_matrix; then
     [[ -z $compilers ]] || die '--ci-matrix cannot be combined with --clang'
-    compilers=16,17,18,19,20,21
+    compilers=15,16,17,18,19,20,21,22,23
   fi
 
   [[ -n $compilers ]] || die 'build requires --clang or --ci-matrix'
@@ -200,6 +204,13 @@ flock -n 9 || die 'another runner is preparing assets in this checkout'
 
 recipe=$(cd "$repo/tools/vm" && sha256sum Dockerfile defaults.sh container.sh | sha256sum | cut -c1-16)
 image="mimic-vm-build:$recipe"
+# Key the image by the toolchain set while sharing kernel builds across compilers.
+clang_versions=''
+if [[ -n $compilers ]]; then
+  IFS=, read -r -a compiler_list <<< "$compilers"
+  clang_versions=$(printf '%s\n' "${compiler_list[@]}" | sort -nu | paste -sd ' ')
+  image+="-$(sha256sum <<< "$clang_versions" | cut -c1-16)"
+fi
 root_key="mimic-vm-root-amd64-$LVH_VERSION-$ROOT_IMAGE_VERSION"
 root_path=".cache/vm/roots/$root_key.qcow2"
 metadata="$cache/kernels-$KERNEL_METADATA_REV.json"
@@ -213,7 +224,9 @@ resolve_kernel() {
   fi
 
   local url branch
-  url=$(jq -er --arg name "$kernel" '.kernels[] | select(.name == $name) | .url' "$metadata")
+  url=$(jq -er --arg name "$kernel" '.kernels[] | select(.name == $name) | .url // ""' "$metadata") ||
+    die "unknown LVH kernel: $kernel"
+  [[ -n $url ]] || die "LVH kernel $kernel has no Git URL"
   repository=${url%%\?*}
   repository=${repository%%#*}
   repository=${repository/git:\/\//https:\/\/}
@@ -281,7 +294,7 @@ fi
 ensure_image() {
   if ! docker image inspect "$image" > /dev/null 2>&1; then
     docker build --build-arg "LVH_VERSION=$LVH_VERSION" --build-arg "BPFTOOL_VERSION=$BPFTOOL_VERSION" \
-      -t "$image" "$repo/tools/vm"
+      --build-arg "CLANG_VERSIONS=$clang_versions" -t "$image" "$repo/tools/vm"
   fi
 }
 
@@ -303,9 +316,7 @@ snapshot() {
 
 build_binaries() {
   local compiler name
-  local -a compiler_list
 
-  IFS=, read -r -a compiler_list <<< "$compilers"
   mkdir -p "$output/vm-binaries" "$output/vm-build"
 
   # This directory is the artifact set for this invocation, including its sidecars.
@@ -374,7 +385,6 @@ esac
 
 if [[ -n $compilers ]]; then
   build_binaries
-  IFS=, read -r -a compiler_list <<< "$compilers"
   for compiler in "${compiler_list[@]}"; do
     selected+=("$output/vm-binaries/mimic-clang-$compiler")
   done
