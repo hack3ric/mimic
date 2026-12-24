@@ -47,7 +47,7 @@ EOF
   [[ $output == *"CLANG_VERSIONS=15 23"* ]]
   first_image=$(grep '^mimic-vm-build:' <<< "$output")
 
-  run tools/test-vm build --clang 15,23
+  run tools/test-vm build --clang 15,23 --gcc 16,14
   [ "$status" -eq 42 ]
   [[ $output == *"$first_image"* ]]
 
@@ -57,10 +57,67 @@ EOF
   [[ $output != *"$first_image"* ]]
 }
 
-@test "VM builds reject malformed Clang version lists" {
-  for versions in '' 0 -1 19.1 '19,' ,20 19,,20 latest; do
-    run tools/test-vm build --clang "$versions"
-    [ "$status" -eq 2 ]
-    [[ $output == *"--clang requires"* ]]
+@test "VM builds reject malformed compiler lists and unpinned GCC versions" {
+  for option in --clang --gcc; do
+    for versions in '' 0 -1 19.1 '19,' ,20 19,,20 latest; do
+      run tools/test-vm build "$option" "$versions"
+      [ "$status" -eq 2 ]
+      [[ $output == *"$option requires"* ]]
+    done
   done
+
+  run tools/test-vm build --gcc 14,99
+  [ "$status" -eq 2 ]
+  [[ $output == *"no pinned release for GCC 99"* ]]
+}
+
+@test "VM builds select each requested BPF compiler once and keep separate artifacts" {
+  ln -sf /bin/true git
+  ln -sf /bin/true rsync
+  cat > docker <<'EOF'
+#!/usr/bin/env bash
+case "$1" in
+  info) echo '{}' ;;
+  image) exit 0 ;;
+  run) echo "${*: -4}" ;;
+  *) exit 1 ;;
+esac
+EOF
+  run tools/test-vm build --gcc 16,14,16 --clang 16 --jobs 4
+  [ "$status" -eq 0 ]
+  [ "${#lines[@]}" -eq 3 ]
+  for compiler in clang-16 gcc-14 gcc-16; do
+    [[ $output == *"cli /work/build/mimic-$compiler $compiler 4"* ]]
+    [ -f "out/vm-binaries/mimic-$compiler.build.txt" ]
+  done
+}
+
+@test "GCC selection is exclusive with prebuilt binaries and the Clang CI matrix" {
+  run tools/test-vm run --kernel 6.12 --gcc 14 --binaries-dir out
+  [ "$status" -eq 2 ]
+  [[ $output == *"--binaries-dir cannot be combined"* ]]
+
+  run tools/test-vm build --gcc 14 --ci-matrix
+  [ "$status" -eq 2 ]
+  [[ $output == *"--ci-matrix cannot be combined"* ]]
+}
+
+@test "VM runs recognize downloaded GCC binaries and ignore their sidecars" {
+  source tools/vm/defaults.sh
+  mkdir -p .cache/vm artifacts
+  echo '{"kernels":[{"name":"6.12","url":"git://example.org/linux.git"}]}' \
+    > ".cache/vm/kernels-$KERNEL_METADATA_REV.json"
+  args=(run --kernel 6.12 --kernel-revision 0123456789abcdef0123456789abcdef01234567
+    --binaries-dir artifacts)
+  touch artifacts/mimic-gcc-16.{build.txt,bpf.o,dis}
+  run tools/test-vm "${args[@]}"
+  [ "$status" -eq 2 ]
+  [[ $output == *"no Mimic binaries"* ]]
+
+  # Stop after binary selection, before checking for KVM access.
+  ln -sf /bin/false docker
+  touch artifacts/mimic-gcc-16
+  run tools/test-vm "${args[@]}"
+  [ "$status" -eq 2 ]
+  [[ $output == *"container engine is unavailable"* ]]
 }

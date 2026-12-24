@@ -13,12 +13,16 @@ output="$repo/out"
 usage() {
   cat << 'EOF'
 Usage:
-  tools/test-vm run --kernel VERSION --clang VERSION[,VERSION...] [--keep-vm]
+  tools/test-vm run --kernel VERSION COMPILERS [--keep-vm]
   tools/test-vm run --kernel VERSION --binaries-dir DIR [--keep-vm]
-  tools/test-vm build --clang VERSION[,VERSION...]
+  tools/test-vm build COMPILERS
   tools/test-vm build --ci-matrix
   tools/test-vm prepare --kernel VERSION [--resolve-only]
   tools/test-vm stop RUN_ID
+
+Compilers (one or both):
+  --clang N[,N...]       Clang major versions, e.g. 19,20
+  --gcc N[,N...]         BPF GCC major versions pinned in tools/vm/gcc.sha512
 
 Options:
   --kernel-revision SHA  Use an exact kernel commit instead of resolving its branch
@@ -56,7 +60,8 @@ fi
 
 kernel=''
 revision=''
-compilers=''
+clang_versions=''
+gcc_versions=''
 binaries_dir=''
 
 jobs=2
@@ -119,16 +124,20 @@ esac
 
 while (($#)); do
   case "$1" in
-  --kernel | --kernel-revision | --clang | --binaries-dir | --jobs | --cpus | --mem | --ssh-port)
+  --kernel | --kernel-revision | --clang | --gcc | --binaries-dir | --jobs | --cpus | --mem | --ssh-port)
     (($# >= 2)) && [[ $2 != --* ]] || die "missing value for $1"
 
     case "$1" in
     --kernel) kernel=$2 ;;
     --kernel-revision) revision=$2 ;;
-    --clang)
+    --clang | --gcc)
       [[ $2 =~ ^[1-9][0-9]*(,[1-9][0-9]*)*$ ]] ||
-        die '--clang requires a comma-separated list of positive major versions'
-      compilers=$2
+        die "$1 requires a comma-separated list of positive major versions"
+      if [[ $1 == --clang ]]; then
+        clang_versions=$2
+      else
+        gcc_versions=$2
+      fi
       ;;
     --binaries-dir) binaries_dir=$2 ;;
     --jobs) jobs=$2 ;;
@@ -167,31 +176,51 @@ fi
 
 [[ -z $revision || $revision =~ ^[0-9a-f]{40}$ ]] || die 'kernel revision must be a full commit SHA'
 
+if $ci_matrix; then
+  [[ $command == build ]] || die '--ci-matrix is a build option'
+  [[ -z $clang_versions && -z $gcc_versions ]] ||
+    die '--ci-matrix cannot be combined with --clang or --gcc'
+  clang_versions=15,16,17,18,19,20,21,22,23
+fi
+
+# Normalize once so repeated versions produce a single build and image key.
+versions() {
+  tr , '\n' <<< "$1" | sort -nu | paste -sd ' '
+}
+
+compiler_list=()
+clang_versions=$(versions "$clang_versions")
+for version in $clang_versions; do
+  compiler_list+=("clang-$version")
+done
+for version in $(versions "$gcc_versions"); do
+  grep -q "  gcc-$version\." tools/vm/gcc.sha512 ||
+    die "no pinned release for GCC $version (see tools/vm/gcc.sha512)"
+  compiler_list+=("gcc-$version")
+done
+
 if [[ $command != build ]]; then
   [[ -n $kernel ]] || die "$command requires --kernel"
   # Kernel names are also used in cache paths passed to the guest over SSH.
   [[ $kernel =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]] || die "invalid kernel name: $kernel"
-  [[ $ci_matrix == false ]] || die '--ci-matrix is a build option'
 else
-  [[ -z $kernel && -z $revision && -z $binaries_dir ]] || die 'build accepts --clang or --ci-matrix'
-
-  if $ci_matrix; then
-    [[ -z $compilers ]] || die '--ci-matrix cannot be combined with --clang'
-    compilers=15,16,17,18,19,20,21,22,23
-  fi
-
-  [[ -n $compilers ]] || die 'build requires --clang or --ci-matrix'
+  [[ -z $kernel && -z $revision && -z $binaries_dir ]] ||
+    die 'build accepts --clang, --gcc or --ci-matrix'
+  ((${#compiler_list[@]})) || die 'build requires --clang, --gcc or --ci-matrix'
 fi
 
 if [[ $command == run ]]; then
-  [[ -n $compilers && -z $binaries_dir || -z $compilers && -n $binaries_dir ]] ||
-    die 'run requires either --clang or --binaries-dir'
+  if ((${#compiler_list[@]})); then
+    [[ -z $binaries_dir ]] || die '--binaries-dir cannot be combined with --clang or --gcc'
+  else
+    [[ -n $binaries_dir ]] || die 'run requires --clang, --gcc or --binaries-dir'
+  fi
 else
   [[ $keep_vm == false ]] || die '--keep-vm requires run'
 fi
 
 if [[ $command == prepare ]]; then
-  [[ -z $compilers && -z $binaries_dir ]] || die 'prepare does not select binaries'
+  [[ ${#compiler_list[@]} == 0 && -z $binaries_dir ]] || die 'prepare does not select binaries'
 elif $resolve_only; then
   die '--resolve-only requires prepare'
 fi
@@ -204,11 +233,8 @@ flock -n 9 || die 'another runner is preparing assets in this checkout'
 
 recipe=$(cd "$repo/tools/vm" && sha256sum Dockerfile defaults.sh container.sh | sha256sum | cut -c1-16)
 image="mimic-vm-build:$recipe"
-# Key the image by the toolchain set while sharing kernel builds across compilers.
-clang_versions=''
-if [[ -n $compilers ]]; then
-  IFS=, read -r -a compiler_list <<< "$compilers"
-  clang_versions=$(printf '%s\n' "${compiler_list[@]}" | sort -nu | paste -sd ' ')
+# GCC is cached separately under /work/toolchains. Only Clang changes the image.
+if [[ -n $clang_versions ]]; then
   image+="-$(sha256sum <<< "$clang_versions" | cut -c1-16)"
 fi
 root_key="mimic-vm-root-amd64-$LVH_VERSION-$ROOT_IMAGE_VERSION"
@@ -266,8 +292,8 @@ if [[ $command == run && -n $binaries_dir ]]; then
   binaries_dir=$(realpath "$binaries_dir")
   shopt -s nullglob
 
-  for binary in "$binaries_dir"/mimic-clang-*; do
-    if [[ ${binary##*/} =~ ^mimic-clang-[0-9]+$ ]]; then
+  for binary in "$binaries_dir"/mimic-*; do
+    if [[ ${binary##*/} =~ ^mimic-(clang|gcc)-[0-9]+$ && -f $binary ]]; then
       selected+=("$binary")
     fi
   done
@@ -323,11 +349,12 @@ build_binaries() {
   rm -f "$output"/vm-binaries/mimic-*
 
   for compiler in "${compiler_list[@]}"; do
-    name="mimic-clang-$compiler"
+    name="mimic-$compiler"
     snapshot "$cache/build/$name"
     container cli "/work/build/$name" "$compiler" "$jobs" 2>&1 | tee "$output/vm-build/$name.log"
     git rev-parse HEAD >> "$output/vm-binaries/$name.build.txt"
     git status --short >> "$output/vm-binaries/$name.build.txt"
+    selected+=("$output/vm-binaries/$name")
   done
 }
 
@@ -383,11 +410,8 @@ prepare)
   ;;
 esac
 
-if [[ -n $compilers ]]; then
+if ((${#compiler_list[@]})); then
   build_binaries
-  for compiler in "${compiler_list[@]}"; do
-    selected+=("$output/vm-binaries/mimic-clang-$compiler")
-  done
 fi
 
 prepare_assets

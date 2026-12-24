@@ -9,7 +9,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       autoconf bc bison build-essential cpio flex gawk git jq kmod \
       libbpf-dev libelf-dev libiberty-dev libncurses-dev \
       libpci-dev libssl-dev libudev-dev libxdp-dev lz4 pahole pkg-config \
-      python3 rsync xz-utils zstd && \
+      libgmp-dev libmpc-dev libmpfr-dev texinfo python3 rsync xz-utils zstd && \
     rm -rf /var/lib/apt/lists/*
 RUN cd /tmp && \
     archive="bpftool-${BPFTOOL_VERSION}-amd64.tar.gz" && \

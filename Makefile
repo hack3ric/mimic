@@ -33,6 +33,8 @@ BPF_CFLAGS += -O1 -mno-jmp32 -Wno-attributes
 else
 # Keep scalar loop counters and explicit loop bounds visible to the verifier.
 BPF_CFLAGS += -O2 -fno-ivopts -fno-unroll-loops -fno-unroll-all-loops
+# GCC 16 can turn a connection key field into a partial packet pointer spill.
+BPF_CFLAGS += -fno-tree-sra
 endif
 else
 # Clang needs -g to generate BTF.

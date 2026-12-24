@@ -12,30 +12,48 @@ on:
       - tools/vm/**
   pull_request:
   workflow_dispatch:
+    inputs:
+      gcc:
+        description: Test the experimental GCC matrix in place of Clang
+        type: boolean
+        default: false
 
 jobs:
   build-exe:
-    name: Build Mimic CLI executable
+    name: Build Mimic CLI executable (${{ matrix.compiler }})
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
         arch: [amd64] # TODO: arm64 (bpftool not working)
+        compiler: ${{ fromJSON(inputs.gcc && '["gcc-14","gcc-15","gcc-16"]' || '["clang"]') }}
     steps:
       - name: Checkout
         uses: actions/checkout@v6
-      - name: Build CLI matrix in container
+      - name: Build Clang matrix in container
+        if: matrix.compiler == 'clang'
         run: tools/test-vm build --ci-matrix
+      - name: Cache BPF GCC and binutils
+        if: inputs.gcc
+        uses: actions/cache@v5
+        with:
+          path: .cache/vm/toolchains
+          key: mimic-vm-${{ matrix.arch }}-${{ matrix.compiler }}-${{ hashFiles('tools/vm/build-gcc.sh', 'tools/vm/gcc.sha512', 'tools/vm/Dockerfile') }}
+      - name: Build GCC variant in container
+        if: inputs.gcc
+        env:
+          COMPILER: ${{ matrix.compiler }}
+        run: tools/test-vm build --gcc "${COMPILER#gcc-}" --jobs "$(nproc)"
       - name: Upload executables
         uses: actions/upload-artifact@v7
         with:
-          name: mimic-${{ matrix.arch }}
+          name: mimic-${{ matrix.arch }}${{ inputs.gcc && format('-{0}', matrix.compiler) || '' }}
           path: out/vm-binaries/
       - name: Upload build logs
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: build-${{ matrix.arch }}
+          name: build-${{ matrix.arch }}${{ inputs.gcc && format('-{0}', matrix.compiler) || '' }}
           path: out/vm-build/
 
   test-lvh:
@@ -54,7 +72,8 @@ jobs:
       - name: Download executables
         uses: actions/download-artifact@v4
         with:
-          name: mimic-${{ matrix.arch }}
+          pattern: mimic-${{ matrix.arch }}*
+          merge-multiple: true
           path: out/vm-binaries
       - name: Install host VM dependencies
         shell: bash

@@ -46,16 +46,29 @@ cli)
 
   cd "$workspace"
 
-  name="mimic-clang-$compiler"
-  make -j"$jobs" build-cli BPF_CC="clang-$compiler" BPFTOOL=bpftool USE_LIBXDP=1
+  name="mimic-$compiler"
+  case "$compiler" in
+  clang-*)
+    bpf_cc=$compiler
+    objdump="llvm-objdump-${compiler#clang-}"
+    ;;
+  gcc-*)
+    bash /src/tools/vm/build-gcc.sh /work/toolchains "${compiler#gcc-}" "$jobs"
+    bpf_cc="/work/toolchains/$compiler/bin/bpf-unknown-none-gcc"
+    objdump=/work/toolchains/binutils/bin/bpf-unknown-none-objdump
+    ;;
+  *) echo "Unknown compiler: $compiler" >&2; exit 2 ;;
+  esac
+  make -j"$jobs" build-cli BPF_CC="$bpf_cc" BPFTOOL=bpftool USE_LIBXDP=1
 
   mkdir -p /output/vm-binaries
   cp out/mimic "/output/vm-binaries/$name"
   cp out/mimic.bpf.o "/output/vm-binaries/$name.bpf.o"
-  "llvm-objdump-$compiler" -S out/mimic.bpf.o > "/output/vm-binaries/$name.dis"
+  "$objdump" -S out/mimic.bpf.o > "/output/vm-binaries/$name.dis"
 
   {
-    "clang-$compiler" --version
+    "$bpf_cc" --version
+    "$objdump" --version
     gcc --version
     bpftool version
     pkg-config --modversion libbpf libxdp

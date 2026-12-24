@@ -43,7 +43,9 @@ Both compilers enable CO-RE by default. GCC uses fixed offsets for `struct iphdr
 and GCC 16 can misread IPv4 bitfields. Clang retains CO-RE for these types.
 
 GCC 14.2 and 16.2 passed the checks above on x86-64 Debian Linux 6.12.122.
-Use Clang on Linux 6.1, where both GCC versions failed verification.
+On the same kernel, the verifier rejected the egress program built with
+GCC 15.2 and 15.3 (`R2 invalid mem access 'scalar'`). Use Clang on Linux 6.1,
+where both GCC 14.2 and 16.2 failed verification.
 
 ## Regenerating the kernel headers
 
@@ -114,6 +116,7 @@ If you want to pass extra arguments to test frameworks, use:
 
 First argument of `tests/bench.sh` allows users to also benchmark against virtual ETH interface and raw WireGuard. `mimic` (default if not specified) benchmarks against WireGuard through Mimic.
 
-## Kernel and Clang checks in a VM
+## Kernel and BPF compiler checks in a VM
 
-See [VM compatibility tests](vm-tests.md) for local and CI checks with specific kernel and Clang versions.
+See [VM compatibility tests](vm-tests.md) for local and CI checks with specific
+kernel, Clang and GCC versions.
