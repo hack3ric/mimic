@@ -367,6 +367,7 @@ struct connection {
   __u64 retry_tstamp, reset_tstamp, stale_tstamp;
   __u64 wprobe_tstamp;
   __u64 pktbuf;
+  __u32 local_isn, peer_isn;  // Initial sequence numbers for recognizing handshake retries.
 };
 
 static __always_inline struct connection conn_init(const struct filter_settings* settings,

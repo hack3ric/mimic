@@ -29,6 +29,7 @@ static void check_tcp_segment(__u16* segment, size_t len, __u32 addrs) {
 
 static unsigned int releases;
 static unsigned int control_packets;
+static struct send_options last_control;
 static bool expect_control;
 static enum rb_item_type release_type;
 
@@ -36,7 +37,10 @@ static int handle_event(void* ctx, void* data, size_t len) {
   UNUSED(ctx);
   assert(len >= sizeof(struct rb_item));
   struct rb_item* item = data;
-  if (item->type == RB_ITEM_SEND_OPTIONS) control_packets++;
+  if (item->type == RB_ITEM_SEND_OPTIONS) {
+    control_packets++;
+    last_control = item->send_options;
+  }
   if (item->type == RB_ITEM_CONSUME_PKTBUF || item->type == RB_ITEM_FREE_PKTBUF) {
     if (expect_control) assert(control_packets > 0);
     assert(item->pktbuf == TEST_PKTBUF);
@@ -511,9 +515,11 @@ int main(void) {
   }
   puts("BPF handshake timeout ownership tests passed");
 
-  // A retransmitted SYN refreshes the deadline without changing the state.
+  // A retransmitted SYN refreshes the deadline and reuses the original SYN-ACK,
+  // even when the first SYN-ACK consumed sequence 0xffffffff.
   struct connection prior = conn_init(&DEFAULT_SETTINGS, 1), refreshed;
   prior.state = CONN_SYN_RECV;
+  prior.seq = 0;
   prior.ack_seq = 101;
   pkt.tcp.syn = 1;
   pkt.tcp.ack = 0;
@@ -523,7 +529,50 @@ int main(void) {
   assert(update_conn(update_fd, &key, &prior, CONN_TIMEOUT, 2) == 0);
   assert(bpf_map_lookup_elem_flags(conns_fd, &key, &refreshed, BPF_F_LOCK) == 0);
   assert(refreshed.state == CONN_SYN_RECV && refreshed.retry_tstamp != prior.retry_tstamp);
-  assert(ring_buffer__consume(rb) >= 0);
+  assert(refreshed.seq == prior.seq && refreshed.ack_seq == prior.ack_seq);
+  assert(ring_buffer__consume(rb) == 1);
+  assert(last_control.flags == (TCP_FLAG_SYN | TCP_FLAG_ACK));
+  assert(last_control.seq == 0xffffffff && last_control.ack_seq == 101);
+
+  // The first SYN-ACK releases the queue. A late copy must only repeat the ACK,
+  // even after data has moved both sequence numbers past the handshake.
+  prior = conn_init(&DEFAULT_SETTINGS, 1);
+  prior.state = CONN_SYN_SENT;
+  prior.initiator = true;
+  prior.seq = 200;
+  prior.pktbuf = TEST_PKTBUF;
+  pkt.tcp.ack = 1;
+  pkt.tcp.ack_seq = htonl(prior.seq);
+  unsigned int before = releases;
+  assert(bpf_map_update_elem(conns_fd, &key, &prior, BPF_ANY) == 0);
+  assert(bpf_prog_test_run_opts(prog_fd, &opts) == 0 && opts.retval == XDP_DROP);
+  assert(ring_buffer__consume(rb) == 2);
+  assert(releases == before + 1 && release_type == RB_ITEM_CONSUME_PKTBUF);
+  assert(bpf_map_lookup_elem_flags(conns_fd, &key, &prior, BPF_F_LOCK) == 0);
+  assert(prior.state == CONN_ESTABLISHED && !prior.pktbuf);
+  prior.seq += 50;
+  prior.ack_seq += 10;
+  prior.peer_ack_seq = prior.seq;
+  prior.stale_tstamp = 1;
+  assert(bpf_map_update_elem(conns_fd, &key, &prior, BPF_ANY) == 0);
+  assert(bpf_prog_test_run_opts(prog_fd, &opts) == 0 && opts.retval == XDP_DROP);
+  assert(bpf_map_lookup_elem_flags(conns_fd, &key, &refreshed, BPF_F_LOCK) == 0);
+  assert(refreshed.state == CONN_ESTABLISHED && refreshed.stale_tstamp == prior.stale_tstamp);
+  assert(refreshed.seq == prior.seq && refreshed.ack_seq == prior.ack_seq);
+  assert(refreshed.peer_ack_seq == prior.peer_ack_seq);
+  assert(ring_buffer__consume(rb) == 1 && releases == before + 1);
+  assert(last_control.flags == TCP_FLAG_ACK);
+  assert(last_control.seq == prior.seq && last_control.ack_seq == prior.ack_seq);
+
+  // A SYN-ACK for a different handshake still follows the invalid-state path.
+  pkt.tcp.ack_seq = htonl(201);
+  assert(bpf_prog_test_run_opts(prog_fd, &opts) == 0 && opts.retval == XDP_DROP);
+  assert(ring_buffer__consume(rb) == 1 && last_control.flags == TCP_FLAG_RST);
+  assert(bpf_map_lookup_elem_flags(conns_fd, &key, &refreshed, BPF_F_LOCK) == 0);
+  assert(refreshed.state == CONN_IDLE);
+  pkt.tcp.ack = 0;
+  pkt.tcp.ack_seq = 0;
+  puts("BPF handshake retransmission tests passed");
 
   // A new SYN wins against a pending idle removal, but cannot revive an
   // entry that was already claimed for deletion.

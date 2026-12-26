@@ -248,7 +248,7 @@ int ingress_handler(struct xdp_md* xdp) {
   bool refresh_stale = true, will_send_ctrl_packet = true, will_drop = true, newly_estab = false;
 
   __be32 flags = 0;
-  __u32 seq = 0, ack_seq = 0, cooldown = 0;
+  __u32 seq = 0, ack_seq = 0, cooldown = 0, window;
   __u32 random = bpf_get_prandom_u32();
 
   struct rb_item *ctrl_item = NULL, *pktbuf_item = NULL;
@@ -276,6 +276,18 @@ int ingress_handler(struct xdp_md* xdp) {
     return XDP_DROP;
   }
 
+  if (unlikely(tcp->syn && conn->state == CONN_ESTABLISHED)) {
+    if (ntohl(tcp->seq) != conn->peer_isn ||
+        (tcp->ack && (!conn->initiator || ntohl(tcp->ack_seq) != conn->local_isn + 1)))
+      goto fsm_error;
+    // The handshake already completed. Only the initiator needs to repeat its ACK.
+    will_send_ctrl_packet = conn->initiator;
+    flags = TCP_FLAG_ACK | conn_max_window(conn);
+    seq = conn->seq;
+    ack_seq = conn->ack_seq;
+    goto unlock;
+  }
+
   // Incoming traffic == activity
   conn->retry_tstamp = conn->reset_tstamp = tstamp;
 
@@ -293,9 +305,10 @@ int ingress_handler(struct xdp_md* xdp) {
         conn->state = CONN_SYN_RECV;
         conn->initiator = false;
         flags |= TCP_FLAG_SYN | TCP_FLAG_ACK;
-        seq = conn->seq = random;
+        seq = conn->local_isn = random;
+        conn->seq = seq + 1;
+        conn->peer_isn = ntohl(tcp->seq);
         ack_seq = conn->ack_seq = next_ack_seq(tcp, payload_len);
-        conn->seq += 1;
         conn->peer_mss = opt.mss;
         conn->peer_wscale = opt.wscale;
       } else {
@@ -308,7 +321,7 @@ int ingress_handler(struct xdp_md* xdp) {
         __u32 new_ack_seq = next_ack_seq(tcp, payload_len);
         if (unlikely(new_ack_seq != conn->ack_seq)) goto fsm_error;
         flags |= TCP_FLAG_SYN | TCP_FLAG_ACK;
-        seq = conn->seq++;
+        seq = conn->seq - 1;
         ack_seq = new_ack_seq;
         conn->peer_mss = opt.mss;
         conn->peer_wscale = opt.wscale;
@@ -326,6 +339,8 @@ int ingress_handler(struct xdp_md* xdp) {
 
     case CONN_SYN_SENT:
       if (likely(tcp->syn)) {
+        conn->local_isn = conn->seq - 1;
+        conn->peer_isn = ntohl(tcp->seq);
         flags |= TCP_FLAG_ACK;
         if (likely(tcp->ack)) {
           // 3-way handshake
@@ -349,9 +364,7 @@ int ingress_handler(struct xdp_md* xdp) {
 
     br_likely case CONN_ESTABLISHED:
       ack_advanced = advance_peer_ack(conn, tcp);
-      if (unlikely(tcp->syn)) {
-        goto fsm_error;
-      } else if (ntohl(tcp->seq) == conn->ack_seq - 1 && payload_len < 2) {
+      if (ntohl(tcp->seq) == conn->ack_seq - 1 && payload_len < 2) {
         // Received keepalive; send keepalive ACK
         //
         // XXX: There's a trivial edge case where the last transmitted data packet from peer is lost
@@ -404,7 +417,8 @@ int ingress_handler(struct xdp_md* xdp) {
   if (newly_estab) conn->peer_ack_seq = conn->seq;
   if (refresh_stale) conn->stale_tstamp = tstamp;
 
-  __u32 window = conn->window;
+unlock:
+  window = conn->window;
   bpf_spin_unlock(&conn->lock);
 
   if (flags & TCP_FLAG_SYN && flags & TCP_FLAG_ACK) log_conn(LOG_CONN_ACCEPT, &conn_key);
