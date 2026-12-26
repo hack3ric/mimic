@@ -12,6 +12,23 @@ and systemd template, and `debian/` for packaging. Build artifacts go in `out/`.
 Make generates `src/bpf_skel.h` from the eBPF objects. Edit the source files and
 rebuild to update it.
 
+## Intended behaviours
+
+### Connection timeouts
+
+The `stale` timer measures peer activity. A connection that expires despite
+ongoing local UDP sends is **working as intended** if the peer shows no
+progress. Outgoing traffic alone does not refresh `stale_tstamp`. A keepalive
+reply refreshes it only when the peer acknowledges new bytes, including
+window probe bytes.
+
+### UDP packet loss during handshake
+
+Handshake buffering is best effort. If the handshake completes before
+userspace processes a packet or finishes attaching the first packet buffer
+to the connection, Mimic can drop that datagram. This timing race is an
+accepted edge case because UDP does not guarantee delivery.
+
 ## Build and Run Locally
 
 See [docs/building.md](docs/building.md) for Linux dependencies.
