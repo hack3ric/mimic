@@ -423,10 +423,44 @@ int main(void) {
     assert(bpf_prog_test_run_opts(prog_fd, &opts) == 0);
     assert(bpf_map_lookup_elem_flags(conns_fd, &key, &conn, BPF_F_LOCK) == 0);
     assert(conn.pktbuf == 0 && conn.state == cases[c].after);
+    if (conn.state == CONN_ESTABLISHED) assert(conn.peer_ack_seq == 200);
     assert(ring_buffer__consume(rb) >= 0);
     assert(releases == c + 1 && release_type == cases[c].event);
   }
   puts("BPF packet buffer ownership tests passed");
+
+  // The sender has crossed zero. Only a reply acknowledging newly sent
+  // bytes should extend the stale deadline, even after a normal window update.
+  struct connection sender = conn_init(&DEFAULT_SETTINGS, 0);
+  sender.state = CONN_ESTABLISHED;
+  sender.seq = 16;
+  sender.peer_ack_seq = 0xfffffff0;
+  sender.ack_seq = 100;
+  const struct {
+    __u32 ack, expected;
+    bool keepalive, refresh;
+  } acks[] = {
+    {0xfffffff0, 0xfffffff0, true, false},  // Idle peer.
+    {0, 0, true, true},                     // Wraparound.
+    {0xffffffff, 0, true, false},           // Reordered reply.
+    {8, 8, false, true},                    // Ordinary window update.
+    {8, 8, true, false},                    // Already acknowledged.
+    {17, 8, true, false},                   // Beyond the last byte sent.
+    {16, 16, true, true},                   // All outstanding bytes acknowledged.
+  };
+  pkt.tcp.ack = 1;
+  for (size_t i = 0; i < sizeof_array(acks); i++) {
+    sender.keepalive_sent = acks[i].keepalive;
+    sender.stale_tstamp = 0;
+    pkt.tcp.ack_seq = htonl(acks[i].ack);
+    assert(bpf_map_update_elem(conns_fd, &key, &sender, BPF_ANY) == 0);
+    assert(bpf_prog_test_run_opts(prog_fd, &opts) == 0 && opts.retval == XDP_DROP);
+    assert(bpf_map_lookup_elem_flags(conns_fd, &key, &sender, BPF_F_LOCK) == 0);
+    assert(sender.state == CONN_ESTABLISHED && !sender.keepalive_sent);
+    assert(sender.peer_ack_seq == acks[i].expected);
+    assert((sender.stale_tstamp != 0) == acks[i].refresh);
+  }
+  puts("BPF keepalive ACK progress tests passed");
 
   // Hold the timer's snapshot across the actual XDP program invocation.
   // Delay ring consumption until after the timeout has tried to commit.

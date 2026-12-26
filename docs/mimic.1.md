@@ -106,7 +106,7 @@ Keepalive parameters `time:interval:retry:stale` specifies:
 
 * `retry`: Maximum retry count before giving up. Defaults to 3. `retry` of 0 means connection resets after first keepalive packet does not have response in `interval` seconds.
 
-* `stale`: Duration between last underlying activity and reset, disregarding keepalive packets. Defaults to 600 (10 minutes). This is useful when using `remote` filter, and the local port changes due to service restart or connection retry, leaving previous connections captured by Mimic unused.
+* `stale`: Seconds since the last peer activity before Mimic resets the connection. Defaults to 600 (10 minutes). A keepalive reply refreshes this timer only when it acknowledges new bytes, including window probe bytes. This lets one-way traffic stay active while idle connections expire.
 
 Numbers can be left out to fall back to default or global respective values:
 

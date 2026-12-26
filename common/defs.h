@@ -361,6 +361,7 @@ struct connection {
     struct filter_settings settings;
     __u16 peer_mss;
     __u8 peer_wscale;
+    __u32 peer_ack_seq;
   };
 
   __u64 retry_tstamp, reset_tstamp, stale_tstamp;
@@ -381,7 +382,7 @@ static __always_inline void conn_reset(struct connection* conn, __u64 tstamp) {
   if (conn->initiator && conn->state != CONN_IDLE && conn->cooldown_mul < MAX_COOLDOWN_MUL)
     conn->cooldown_mul += 1;
   conn->state = CONN_IDLE;
-  conn->seq = conn->ack_seq = 0;
+  conn->seq = conn->ack_seq = conn->peer_ack_seq = 0;
   // conn->pktbuf should be swapped out prior
   conn->window = DEFAULT_WINDOW;
   conn->peer_mss = 0;

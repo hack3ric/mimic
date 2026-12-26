@@ -56,6 +56,16 @@ static __always_inline __u32 next_ack_seq(struct tcphdr* tcp, __u16 payload_len)
   return ntohl(tcp->seq) + payload_len + tcp->syn;
 }
 
+// Track ACKs on all established traffic so a keepalive reply cannot count the
+// same progress twice. Signed differences handle sequence number wraparound.
+static __always_inline bool advance_peer_ack(struct connection* conn, const struct tcphdr* tcp) {
+  __u32 ack = ntohl(tcp->ack_seq);
+  if (!tcp->ack || (__s32)(ack - conn->peer_ack_seq) <= 0 || (__s32)(ack - conn->seq) > 0)
+    return false;
+  conn->peer_ack_seq = ack;
+  return true;
+}
+
 struct tcp_options {
   __u16 mss;
   __u8 wscale;
@@ -234,9 +244,8 @@ int ingress_handler(struct xdp_md* xdp) {
     conn = try_p_drop(bpf_map_lookup_elem(&mimic_conns, &conn_key));
   }
 
-  bool is_keepalive, will_send_ctrl_packet, will_drop, newly_estab;
-  is_keepalive = newly_estab = false;
-  will_send_ctrl_packet = will_drop = true;
+  bool ack_advanced;
+  bool refresh_stale = true, will_send_ctrl_packet = true, will_drop = true, newly_estab = false;
 
   __be32 flags = 0;
   __u32 seq = 0, ack_seq = 0, cooldown = 0;
@@ -339,6 +348,7 @@ int ingress_handler(struct xdp_md* xdp) {
       break;
 
     br_likely case CONN_ESTABLISHED:
+      ack_advanced = advance_peer_ack(conn, tcp);
       if (unlikely(tcp->syn)) {
         goto fsm_error;
       } else if (ntohl(tcp->seq) == conn->ack_seq - 1 && payload_len < 2) {
@@ -349,13 +359,13 @@ int ingress_handler(struct xdp_md* xdp) {
         // and connection will simply reset after peer's maximum keepalive tries reached. I guess
         // it's fine.
         flags |= TCP_FLAG_ACK;
-        is_keepalive = true;
+        refresh_stale = false;
         seq = conn->seq;
         ack_seq = conn->ack_seq;  // TODO: next_ack_seq?
       } else if (conn->keepalive_sent && payload_len == 0) {
         // Received keepalive ACK
         will_send_ctrl_packet = false;
-        is_keepalive = true;
+        refresh_stale = ack_advanced;
         conn->keepalive_sent = false;
       } else if (!tcp->psh && payload_len == 1) {
         // Received window probe; send window update
@@ -391,7 +401,8 @@ int ingress_handler(struct xdp_md* xdp) {
       seq = conn->seq;
       break;
   }
-  if (!is_keepalive) conn->stale_tstamp = tstamp;
+  if (newly_estab) conn->peer_ack_seq = conn->seq;
+  if (refresh_stale) conn->stale_tstamp = tstamp;
 
   __u32 window = conn->window;
   bpf_spin_unlock(&conn->lock);
