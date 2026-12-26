@@ -362,8 +362,8 @@ int ingress_handler(struct xdp_md* xdp) {
         refresh_stale = false;
         seq = conn->seq;
         ack_seq = conn->ack_seq;  // TODO: next_ack_seq?
-      } else if (conn->keepalive_sent && payload_len == 0) {
-        // Received keepalive ACK
+      } else if (conn->keepalive_sent && !tcp->psh && payload_len == 0) {
+        // An empty UDP datagram carries PSH even while a keepalive is pending.
         will_send_ctrl_packet = false;
         refresh_stale = ack_advanced;
         conn->keepalive_sent = false;

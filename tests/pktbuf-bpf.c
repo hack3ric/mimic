@@ -462,6 +462,30 @@ int main(void) {
   }
   puts("BPF keepalive ACK progress tests passed");
 
+  // PSH distinguishes an empty UDP datagram from the pending keepalive reply.
+  struct {
+    struct ethhdr eth;
+    struct iphdr ip;
+    struct udphdr udp;
+  } __attribute__((packed)) empty;
+  sender.keepalive_sent = true;
+  sender.window = DEFAULT_WINDOW;
+  assert(bpf_map_update_elem(conns_fd, &key, &sender, BPF_ANY) == 0);
+  pkt.tcp.psh = 1;
+  LIBBPF_OPTS(bpf_test_run_opts, rx, .data_in = &pkt, .data_size_in = opts.data_size_in,
+              .data_out = &empty, .data_size_out = sizeof(empty));
+  assert(bpf_prog_test_run_opts(prog_fd, &rx) == 0 && rx.retval == XDP_PASS);
+  assert(rx.data_size_out == sizeof(empty) && empty.ip.protocol == IPPROTO_UDP);
+  assert(ntohs(empty.udp.len) == sizeof(empty.udp));
+  assert(bpf_map_lookup_elem_flags(conns_fd, &key, &sender, BPF_F_LOCK) == 0);
+  assert(sender.keepalive_sent);
+
+  pkt.tcp.psh = 0;
+  assert(bpf_prog_test_run_opts(prog_fd, &opts) == 0 && opts.retval == XDP_DROP);
+  assert(bpf_map_lookup_elem_flags(conns_fd, &key, &sender, BPF_F_LOCK) == 0);
+  assert(!sender.keepalive_sent);
+  puts("BPF empty UDP during keepalive test passed");
+
   // Hold the timer's snapshot across the actual XDP program invocation.
   // Delay ring consumption until after the timeout has tried to commit.
   int update_fd = bpf_program__fd(skel->progs.update_conn);
