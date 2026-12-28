@@ -123,14 +123,22 @@ int packet_buf_consume(struct packet_buf* buf, int ifindex, bool* consumed) {
     return 0;
   }
 
-  int sk raii(closep) =
-    try_e(socket(ip_proto(&buf->conn.local), SOCK_RAW | SOCK_NONBLOCK, IPPROTO_UDP));
+  int proto = ip_proto(&buf->conn.local);
+  int sk raii(closep) = try_e(socket(proto, SOCK_RAW | SOCK_NONBLOCK, IPPROTO_UDP));
+
+  int level = SOL_IP, opt = IP_FREEBIND, yes = 1;
+  if (proto == AF_INET6) {
+    level = SOL_IPV6;
+    opt = IPV6_FREEBIND;
+  }
+  try_e(setsockopt(sk, level, opt, &yes, sizeof(yes)));
+
   struct sockaddr_storage saddr, daddr;
   conn_tuple_to_addrs(&buf->conn, ifindex, &saddr, &daddr);
 
   if (log_enabled(LOG_DEBUG)) {
     char ip_str[INET6_ADDRSTRLEN];
-    inet_ntop(ip_proto(&buf->conn.local), ip_buf(&buf->conn.local), ip_str, sizeof(ip_str));
+    inet_ntop(proto, ip_buf(&buf->conn.local), ip_str, sizeof(ip_str));
     log_conn(LOG_DEBUG, &buf->conn, _("pktbuf_consume: trying to bind %s"), ip_str);
   }
   try_e(bind(sk, (struct sockaddr*)&saddr, sizeof(saddr)));
