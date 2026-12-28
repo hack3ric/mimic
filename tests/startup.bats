@@ -140,3 +140,44 @@ add_egress_filter() {
   [ "$(egress_filters)" = "$filters" ]
   [ "$(xdp_id)" = "$xdp" ]
 }
+
+@test "restart recovers orphaned TC and XDP programs after an abrupt exit" {
+  log="$BATS_TEST_TMPDIR/mimic.log"
+  "${mimic[@]}" "${mimic_test_args[@]}" >"$log" 2>&1 &
+  pid=$!
+  wait_for 5 grep -q "successfully deployed" "$log"
+  kill -KILL "$pid"
+  wait "$pid" || true
+  unset pid
+  [ -n "$(egress_filters)" ]
+  [ -n "$(xdp_id)" ]
+
+  run "${mimic[@]}" "${mimic_test_args[@]}" --check
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"detached stale TC egress program"* ]]
+  [[ "$output" == *"detached stale XDP program"* ]]
+  ip -n "$ns" -details -json link show dev mstart0 | jq -e '.[0].xdp == null'
+  [ -z "$(egress_filters)" ]
+}
+
+@test "restart after an abrupt exit refuses externally replaced TC and XDP programs" {
+  log="$BATS_TEST_TMPDIR/mimic.log"
+  "${mimic[@]}" >"$log" 2>&1 &
+  pid=$!
+  wait_for 5 grep -q "successfully deployed" "$log"
+  kill -KILL "$pid"
+  wait "$pid" || true
+  unset pid
+
+  "${tc[@]}" filter del dev mstart0 egress pref 1 handle 1 matchall
+  "${tc[@]}" filter add dev mstart0 egress pref 1 handle 1 matchall action pass
+  ip -n "$ns" -force link set mstart0 xdpgeneric obj "$pass" sec xdp
+  filters=$(egress_filters)
+  xdp=$(xdp_id)
+
+  run "${mimic[@]}" --check
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"failed to attach XDP program"* ]]
+  [ "$(egress_filters)" = "$filters" ]
+  [ "$(xdp_id)" = "$xdp" ]
+}

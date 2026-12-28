@@ -7,6 +7,7 @@ struct libxdp {
   void* dl;
   typeof(libxdp_set_print)* libxdp_set_print;
   typeof(xdp_program__from_bpf_obj)* xdp_program__from_bpf_obj;
+  typeof(xdp_program__from_id)* xdp_program__from_id;
   typeof(xdp_program__attach)* xdp_program__attach;
   typeof(xdp_program__detach)* xdp_program__detach;
   typeof(xdp_program__close)* xdp_program__close;

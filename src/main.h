@@ -64,6 +64,8 @@ struct lock_content {
   int egress_id, ingress_id;
   int filters_id, conns_id;
   int whitelist_id;  // Older instances store a direct map ID and defaults in the lock.
+  int xdp_mode;
+  bool use_libxdp;
   struct filter_settings settings;
 };
 
@@ -75,7 +77,7 @@ int parse_filter(char* filter_str, struct filter_list* list, unsigned int* wildc
 int parse_xdp_mode(const char* mode);
 void run_args_destroy(struct run_args* args);
 int load_config(const struct run_args* base, struct run_args* config, bool startup);
-int acquire_lock_file(const char* path);
+int acquire_lock_file(const char* path, struct lock_content* prev);
 int parse_lock_file(FILE* file, struct lock_content* c);
 int write_lock_file(int fd, const struct lock_content* c);
 

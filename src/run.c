@@ -511,6 +511,24 @@ static int free_conn_packet_buffers(int conns_fd) {
   return 0;
 }
 
+#ifdef MIMIC_USE_LIBXDP
+static enum xdp_attach_mode to_libxdp_mode(int mode) {
+  switch (mode) {
+    case XDP_FLAGS_SKB_MODE: return XDP_MODE_SKB;
+    case XDP_FLAGS_DRV_MODE: return XDP_MODE_NATIVE;
+    case XDP_FLAGS_HW_MODE: return XDP_MODE_HW;
+    default: return XDP_MODE_UNSPEC;
+  }
+}
+#endif
+
+static int xdp_detach_fd(int ifindex, int prog_fd, __u32 flags) {
+  LIBBPF_OPTS(bpf_xdp_attach_opts, opts, .old_prog_fd = prog_fd);
+  int err = bpf_xdp_detach(ifindex, flags | XDP_FLAGS_REPLACE, &opts);
+  if (err == -ENOENT || err == -EEXIST) return 0;
+  return err < 0 ? err : 1;
+}
+
 static inline int run_bpf(struct run_args* args, const struct run_args* base, int lock_fd,
                           int ifindex) {
   struct interface iface = {.name = args->ifname, .index = ifindex};
@@ -541,13 +559,7 @@ static inline int run_bpf(struct run_args* args, const struct run_args* base, in
   }
 
   struct xdp_program* xdp_ingress = NULL;
-  enum xdp_attach_mode xdp_mode;
-  switch (args->xdp_mode) {
-    case XDP_FLAGS_SKB_MODE: xdp_mode = XDP_MODE_SKB; break;
-    case XDP_FLAGS_DRV_MODE: xdp_mode = XDP_MODE_NATIVE; break;
-    case XDP_FLAGS_HW_MODE: xdp_mode = XDP_MODE_HW; break;
-    default: xdp_mode = XDP_MODE_UNSPEC; break;
-  }
+  enum xdp_attach_mode xdp_mode = to_libxdp_mode(args->xdp_mode);
 #endif
 
   struct ring_buffer* rb = NULL;
@@ -630,6 +642,10 @@ static inline int run_bpf(struct run_args* args, const struct run_args* base, in
     .ingress_id = _get_prog_id(ingress_handler),
     .filters_id = _get_map_id(mimic_filters),
     .conns_id = _get_map_id(mimic_conns),
+    .xdp_mode = args->xdp_mode,
+#ifdef MIMIC_USE_LIBXDP
+    .use_libxdp = lib.dl != NULL,
+#endif
   };
   struct epoll_event ev;
   struct epoll_event events[EPOLL_MAX_EVENTS];
@@ -769,9 +785,8 @@ cleanup:
 #endif
   {
     if (xdp_attached) {
-      LIBBPF_OPTS(bpf_xdp_attach_opts, opts,
-                  .old_prog_fd = bpf_program__fd(skel->progs.ingress_handler));
-      int err = bpf_xdp_detach(ifindex, args->xdp_mode | XDP_FLAGS_REPLACE, &opts);
+      int err =
+        xdp_detach_fd(ifindex, bpf_program__fd(skel->progs.ingress_handler), args->xdp_mode);
       if (err < 0) log_warn(_("failed to detach XDP program: %s"), strerror(-err));
     }
   }
@@ -783,6 +798,45 @@ cleanup:
   free_conn_packet_buffers(mimic_conns_fd);
   if (skel) mimic_bpf__destroy(skel);
   return retcode;
+}
+
+static int recover_stale(int ifindex, const struct lock_content* prev) {
+  if (prev->egress_id > 0) {
+    struct bpf_tc_opts opts = {
+      .sz = sizeof(opts), .handle = 1, .priority = 1, .prog_id = (__u32)prev->egress_id};
+    if (try(tc_csum_detach_owned(ifindex, &opts),
+            _("failed to detach stale TC egress program %d: %s"), prev->egress_id, strret))
+      log_warn(_("detached stale TC egress program %d from previous run"), prev->egress_id);
+  }
+  if (prev->ingress_id <= 0) return 0;
+  int fd raii(closep) = bpf_prog_get_fd_by_id((__u32)prev->ingress_id);
+  if (fd == -ENOENT) return 0;
+  try(fd, _("failed to inspect stale XDP program %d: %s"), prev->ingress_id, strret);
+
+  int detached;
+  if (!prev->use_libxdp) {
+    detached = xdp_detach_fd(ifindex, fd, prev->xdp_mode);
+  } else {
+#ifdef MIMIC_USE_LIBXDP
+    struct libxdp lib raii(libxdp_close) = {};
+    try(libxdp_open(&lib));
+    lib.libxdp_set_print((libxdp_print_fn_t)libbpf_print_fn);
+    errno = 0;
+    struct xdp_program* p = lib.xdp_program__from_id((__u32)prev->ingress_id);
+    if (!p) {
+      detached = errno == ENOENT ? 0 : -(errno ?: EIO);
+    } else {
+      int r = lib.xdp_program__detach(p, ifindex, to_libxdp_mode(prev->xdp_mode), 0);
+      lib.xdp_program__close(p);
+      detached = r == -ENOENT ? 0 : (r < 0 ? r : 1);
+    }
+#else
+    detached = -EOPNOTSUPP;
+#endif
+  }
+  if (try(detached, _("failed to detach stale XDP program %d: %s"), prev->ingress_id, strret))
+    log_warn(_("detached stale XDP program %d from previous run"), prev->ingress_id);
+  return 0;
 }
 
 int subcmd_run(struct run_args* args) {
@@ -823,13 +877,17 @@ int subcmd_run(struct run_args* args) {
 
   char lock_path[64];
   get_lock_file_name(lock_path, sizeof(lock_path), ifindex);
-  int lock_fd raii(closep) = acquire_lock_file(lock_path);
+  struct lock_content prev = {};
+  int lock_fd raii(closep) = acquire_lock_file(lock_path, &prev);
   if (lock_fd == -EWOULDBLOCK)
     ret(-EEXIST, _("failed to lock on %s at %s: another process holds the lock"), args->ifname,
         lock_path);
   try(lock_fd, _("failed to lock on %s at %s: %s"), args->ifname, lock_path, strret);
 
   libbpf_set_print(libbpf_print_fn);
+  try(recover_stale(ifindex, &prev));
+  try_e(ftruncate(lock_fd, 0));
+  try_e(lseek(lock_fd, 0, SEEK_SET));
   retcode = run_bpf(&config, args, lock_fd, ifindex);
   // Remove the metadata while we still own the lock.
   if (unlink(lock_path) < 0) log_warn(_("failed to remove %s: %s"), lock_path, strerror(errno));

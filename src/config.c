@@ -365,7 +365,9 @@ static int check_lock_pid(int fd) {
 }
 
 // The kernel releases the lock even if startup stops before write_lock_file().
-int acquire_lock_file(const char* path) {
+// Existing metadata is parsed into prev and kept on disk until the caller
+// clears it after verifying and detaching orphaned BPF attachments.
+int acquire_lock_file(const char* path, struct lock_content* prev) {
   while (true) {
     int fd = try_e(open(path, O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0644));
     int retcode;
@@ -378,9 +380,19 @@ int acquire_lock_file(const char* path) {
       continue;
     }
     if (!S_ISREG(st.st_mode) || st.st_nlink != 1) cleanup(-EINVAL);
-    if (st.st_size) try2(check_lock_pid(fd));
-    // Only the owner may clear metadata left by an interrupted run.
-    try2_e(ftruncate(fd, 0));
+    if (prev) *prev = (struct lock_content){};
+    if (st.st_size) {
+      try2(check_lock_pid(fd));
+      if (prev) {
+        int dup_fd = try2_e(dup(fd));
+        FILE* file raii(fclosep) = fdopen(dup_fd, "r");
+        if (!file) {
+          close(dup_fd);
+          cleanup(-errno);
+        }
+        if (parse_lock_file(file, prev) < 0) *prev = (struct lock_content){};
+      }
+    }
     return fd;
   cleanup:
     close(fd);
@@ -422,7 +434,13 @@ int parse_lock_file(FILE* file, struct lock_content* c) {
       try(parse_int_any(v, &c->whitelist_id));
     else if (strcmp(k, "conns_id") == 0)
       try(parse_int_any(v, &c->conns_id));
-    else if (!try(parse_setting(k, v, &c->settings)))
+    else if (strcmp(k, "xdp_mode") == 0)
+      c->xdp_mode = try(parse_xdp_mode(v));
+    else if (strcmp(k, "use_libxdp") == 0) {
+      __s16 result = 0;
+      try(parse_bool(v, &result));
+      c->use_libxdp = result;
+    } else if (!try(parse_setting(k, v, &c->settings)))
       ret(-EINVAL, _("unknown key '%s'"), k);
   }
   if (!feof(file) || ferror(file)) {
@@ -441,5 +459,10 @@ int write_lock_file(int fd, const struct lock_content* c) {
   try_e(dprintf(fd, "ingress_id=%d\n", c->ingress_id));
   try_e(dprintf(fd, "filters_id=%d\n", c->filters_id));
   try_e(dprintf(fd, "conns_id=%d\n", c->conns_id));
+  if (c->xdp_mode == XDP_FLAGS_SKB_MODE)
+    try_e(dprintf(fd, "xdp_mode=skb\n"));
+  else if (c->xdp_mode == XDP_FLAGS_DRV_MODE)
+    try_e(dprintf(fd, "xdp_mode=native\n"));
+  if (c->use_libxdp) try_e(dprintf(fd, "use_libxdp=true\n"));
   return 0;
 }

@@ -142,7 +142,8 @@ int tc_csum_attach(int ifindex, struct bpf_tc_opts* opts) {
 
 int tc_csum_detach_owned(int ifindex, const struct bpf_tc_opts* opts) {
   int owned = tc_filter(RTM_GETTFILTER, ifindex, opts);
-  if (!owned || owned == -ENOENT) return 0;
+  if (!owned || owned == -ENOENT || owned == -EINVAL) return 0;
   try(owned);
-  return tc_filter(RTM_DELTFILTER, ifindex, opts);
+  try(tc_filter(RTM_DELTFILTER, ifindex, opts));
+  return 1;
 }

@@ -54,6 +54,7 @@ int libxdp_open(struct libxdp* lib) {
 
   LOAD_SYMBOL(libxdp_set_print);
   LOAD_SYMBOL(xdp_program__from_bpf_obj);
+  LOAD_SYMBOL(xdp_program__from_id);
   LOAD_SYMBOL(xdp_program__attach);
   LOAD_SYMBOL(xdp_program__detach);
   LOAD_SYMBOL(xdp_program__close);
