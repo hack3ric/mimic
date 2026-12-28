@@ -303,7 +303,8 @@ int ingress_handler(struct xdp_md* xdp) {
 
   // Update peer window against newest segment
   if (conn->ack_seq == 0 || (__s32)(ntohl(tcp->seq) - conn->ack_seq) >= 0) {
-    conn->peer_window = ntohs(tcp->window) << conn->peer_wscale;
+    // SYN and SYN-ACK always advertise an unscaled window (RFC 7323 §2.2).
+    conn->peer_window = ntohs(tcp->window) << (tcp->syn ? 0 : conn->peer_wscale);
     conn->wprobe_tstamp = 0;
   }
 
@@ -425,11 +426,12 @@ int ingress_handler(struct xdp_md* xdp) {
 
     br_unlikely default:
     fsm_error:
-      flags |= TCP_FLAG_RST;
+      flags = TCP_FLAG_RST;
+      // An idle tuple has no live sequence, just like a missing map entry.
+      seq = conn->state == CONN_IDLE && tcp->ack ? ntohl(tcp->ack_seq) : conn->seq;
       swap(pktbuf, conn->pktbuf);
       conn_reset(conn, tstamp);
       cooldown = conn_cooldown_display(conn);
-      seq = conn->seq;
       break;
   }
   if (newly_estab) conn->peer_ack_seq = conn->seq;

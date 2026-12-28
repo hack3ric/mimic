@@ -387,6 +387,7 @@ static __always_inline void conn_reset(struct connection* conn, __u64 tstamp) {
   // conn->pktbuf should be swapped out prior
   conn->window = DEFAULT_WINDOW;
   conn->peer_mss = 0;
+  conn->peer_wscale = 0;
   conn->keepalive_sent = false;
   conn->retry_tstamp = conn->reset_tstamp = conn->stale_tstamp = tstamp;
   conn->wprobe_tstamp = 0;

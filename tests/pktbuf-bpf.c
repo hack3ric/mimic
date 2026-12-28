@@ -698,8 +698,10 @@ static void test_handshake_retries(struct mimic_bpf* skel, const struct conn_tup
   prior.state = CONN_SYN_SENT;
   prior.initiator = true;
   prior.seq = 200;
+  prior.peer_wscale = WINDOW_SCALE;
   prior.pktbuf = TEST_PKTBUF;
   pkt.tcp.ack = 1;
+  pkt.tcp.window = htons(INIT_WINDOW);
   pkt.tcp.ack_seq = htonl(prior.seq);
   unsigned int before = releases;
   prior = run_packet(fd, key, &prior, ingress, &opts);
@@ -707,6 +709,7 @@ static void test_handshake_retries(struct mimic_bpf* skel, const struct conn_tup
   assert(ring_buffer__consume(rb) == 2);
   assert(releases == before + 1 && release_type == RB_ITEM_CONSUME_PKTBUF);
   assert(prior.state == CONN_ESTABLISHED && !prior.pktbuf);
+  assert(prior.peer_window == INIT_WINDOW && prior.peer_wscale == 0);
   prior.seq += 50;
   prior.ack_seq += 10;
   prior.peer_ack_seq = prior.seq;
@@ -724,8 +727,61 @@ static void test_handshake_retries(struct mimic_bpf* skel, const struct conn_tup
   pkt.tcp.ack_seq = htonl(201);
   assert(bpf_prog_test_run_opts(ingress, &opts) == 0 && opts.retval == XDP_DROP);
   assert(ring_buffer__consume(rb) == 1 && last_control.flags == TCP_FLAG_RST);
+  assert(last_control.seq == prior.seq && last_control.window == 0);
   assert(bpf_map_lookup_elem_flags(fd, key, &refreshed, BPF_F_LOCK) == 0);
   assert(refreshed.state == CONN_IDLE);
+}
+
+static void test_reset_handshake(struct mimic_bpf* skel, const struct conn_tuple* key,
+                                 struct ring_buffer* rb) {
+  int fd = bpf_map__fd(skel->maps.mimic_conns);
+  int ingress = bpf_program__fd(skel->progs.ingress_handler);
+  struct tcp_packet pkt = incoming_tcp(key);
+  LIBBPF_OPTS(bpf_test_run_opts, opts, .data_in = &pkt,
+              .data_size_in = offsetof(struct tcp_packet, data));
+
+  // A conflicting SYN during the handshake must reset with the live
+  // sequence number, without carrying the maximum-window override.
+  struct connection prior = conn_init(&DEFAULT_SETTINGS, 1);
+  prior.state = CONN_SYN_RECV;
+  prior.seq = 250;
+  prior.ack_seq = 111;
+  prior.peer_wscale = MAX_WINDOW_SCALE;
+  prior.settings.max_window = true;
+  pkt.tcp.syn = 1;
+  struct connection refreshed = run_packet(fd, key, &prior, ingress, &opts);
+  assert(refreshed.state == CONN_IDLE && refreshed.peer_wscale == 0);
+  assert(ring_buffer__consume(rb) == 1 && last_control.flags == TCP_FLAG_RST);
+  assert(last_control.seq == prior.seq && last_control.window == 0);
+
+  // An ACK arriving after reset gets the same reply as on a missing tuple.
+  pkt.tcp.syn = 0;
+  pkt.tcp.ack = 1;
+  pkt.tcp.ack_seq = htonl(321);
+  refreshed = run_packet(fd, key, &refreshed, ingress, &opts);
+  assert(ring_buffer__consume(rb) == 1 && last_control.flags == TCP_FLAG_RST);
+  assert(last_control.seq == 321 && last_control.window == 0);
+
+  // Reuse the reset tuple as a responder. Scale only the final ACK.
+  pkt = incoming_tcp(key);
+  pkt.tcp.syn = 1;
+  pkt.tcp.window = htons(INIT_WINDOW);
+  pkt.tcp.doff = 6;
+  pkt.ip.tot_len = htons(44);
+  memcpy(pkt.data, (__u8[]){1, 3, 3, 7}, 4);
+  opts.data_size_in += 4;
+  opts.data_size_out = 0;
+  refreshed = run_packet(fd, key, &refreshed, ingress, &opts);
+  assert(refreshed.state == CONN_SYN_RECV && refreshed.peer_window == INIT_WINDOW);
+  assert(refreshed.peer_wscale == 7 && ring_buffer__consume(rb) == 1);
+  pkt = incoming_tcp(key);
+  pkt.tcp.ack = 1;
+  pkt.tcp.seq = htonl(refreshed.ack_seq);
+  pkt.tcp.ack_seq = htonl(refreshed.seq);
+  pkt.tcp.window = htons(123);
+  opts.data_size_in -= 4;
+  refreshed = run_packet(fd, key, &refreshed, ingress, &opts);
+  assert(refreshed.state == CONN_ESTABLISHED && refreshed.peer_window == (123u << 7));
 }
 
 int main(void) {
@@ -866,6 +922,8 @@ int main(void) {
 
   test_handshake_retries(skel, &key, rb);
   puts("BPF handshake retransmission tests passed");
+  test_reset_handshake(skel, &key, rb);
+  puts("BPF reset sequence and handshake window tests passed");
 
   // A new SYN wins against a pending idle removal, but cannot revive an
   // entry that was already claimed for deletion.

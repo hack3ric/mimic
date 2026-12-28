@@ -457,9 +457,10 @@ static int do_routine(int conns_fd, int update_fd, struct interface iface, __u64
     }
     packet_buf_free((struct packet_buf*)(uintptr_t)conn.pktbuf);
     if (reset) {
+      __u32 seq = conn.seq;
       if (!remove) conn_reset(&conn, tstamp);
       log_destroy(LOG_WARN, &key, DESTROY_TIMED_OUT, conn_cooldown_display(&conn));
-      send_ctrl_packet(&key, TCP_FLAG_RST, conn.seq, 0, 0, iface);
+      send_ctrl_packet(&key, TCP_FLAG_RST, seq, 0, 0, iface);
     }
   }
   return 0;
@@ -490,7 +491,7 @@ static inline int terminate_all_conns(int mimic_conns_fd, struct interface iface
   while (try(bpf_map_iter_next(&iter, &key))) {
     try(bpf_map_lookup_elem_flags(mimic_conns_fd, &key, &conn, BPF_F_LOCK),
         _("failed to get value from map '%s': %s"), "mimic_conns", strret);
-    if (conn.state != CONN_IDLE) send_ctrl_packet(&key, TCP_FLAG_RST, 0, 0, 0, iface);
+    if (conn.state != CONN_IDLE) send_ctrl_packet(&key, TCP_FLAG_RST, conn.seq, 0, 0, iface);
   }
   return 0;
 }

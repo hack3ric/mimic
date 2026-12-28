@@ -64,14 +64,44 @@ int __wrap_bpf_map__lookup_elem(const struct bpf_map* map, const void* key, size
 
 static bool ack_before_update;
 static unsigned int sends;
+static struct tcphdr* capture_rst;
 
 int __wrap_socket(int domain, int type, int protocol) {
   UNUSED(domain);
   UNUSED(type);
   assert(protocol == IPPROTO_TCP);
   sends++;
+  if (capture_rst) return dup(STDERR_FILENO);
   errno = EPERM;
   return -1;
+}
+
+int __wrap_setsockopt(int fd, int level, int opt, const void* value, socklen_t len) {
+  UNUSED(fd);
+  UNUSED(level);
+  UNUSED(opt);
+  UNUSED(value);
+  UNUSED(len);
+  return 0;
+}
+
+int __wrap_bind(int fd, const struct sockaddr* addr, socklen_t len) {
+  UNUSED(fd);
+  UNUSED(addr);
+  UNUSED(len);
+  return 0;
+}
+
+ssize_t __wrap_sendto(int fd, const void* buf, size_t len, int flags, const struct sockaddr* addr,
+                      socklen_t addr_len) {
+  UNUSED(fd);
+  UNUSED(flags);
+  UNUSED(addr);
+  UNUSED(addr_len);
+  assert(capture_rst && len == sizeof(*capture_rst));
+  memcpy(capture_rst, buf, len);
+  capture_rst = NULL;
+  return len;
 }
 
 int __wrap_bpf_prog_test_run_opts(int fd, struct bpf_test_run_opts* opts) {
@@ -371,6 +401,26 @@ static void test_timer_deadlines(void) {
   present[0] = false;
 }
 
+static void test_reset_sequence(void) {
+  struct connection* conn = &map_conns[0];
+  present[0] = true;
+  *conn = conn_init(&DEFAULT_SETTINGS, 0);
+  conn->state = CONN_ESTABLISHED;
+  conn->settings.keepalive = (struct filter_keepalive){.time = 1};
+  conn->seq = 0x12345678;
+  struct tcphdr tcp = {};
+  capture_rst = &tcp;
+  assert(terminate_all_conns(0, loopback) == 0);
+  assert(!capture_rst && tcp.rst && ntohl(tcp.seq) == conn->seq && !tcp.window);
+
+  conn->seq++;
+  capture_rst = &tcp;
+  assert(do_routine(0, 0, loopback, SECOND) == 0);
+  assert(conn->state == CONN_IDLE && !conn->seq);
+  assert(!capture_rst && tcp.rst && ntohl(tcp.seq) == 0x12345679 && !tcp.window);
+  present[0] = false;
+}
+
 static void test_ring_buffer_events(void) {
   struct whitelist active = WHITELIST_INIT;
   struct handle_rb_event_ctx ctx = {.active = &active};
@@ -411,6 +461,7 @@ int main(void) {
   test_time_diff();
   test_timeout_ownership();
   test_timer_deadlines();
+  test_reset_sequence();
   test_ring_buffer_events();
   test_retire_unmatched();
   test_packet_limits(sizeof(packet));  // Packet count limits
