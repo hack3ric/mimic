@@ -634,6 +634,91 @@ int main(void) {
   assert(!sender.keepalive_sent);
   puts("BPF empty UDP during keepalive test passed");
 
+  // Keepalives behind ack_seq (including after concurrent data overtakes them
+  // across wraparound) elicit an ACK without extending stale_tstamp, while
+  // reordered data must neither regress ack_seq nor be mistaken for keepalives.
+  struct connection peer = conn_init(&DEFAULT_SETTINGS, 0);
+  peer.state = CONN_ESTABLISHED;
+  peer.seq = 50;
+  peer.ack_seq = 16;
+  peer.window = DEFAULT_WINDOW;
+  struct {
+    struct ethhdr eth;
+    struct iphdr ip;
+    struct tcphdr tcp;
+    __u8 data[4];
+  } __attribute__((packed)) seg = {
+    .eth.h_proto = htons(ETH_P_IP),
+    .ip = {.ihl = 5,
+           .version = 4,
+           .protocol = IPPROTO_TCP,
+           .saddr = pkt.ip.saddr,
+           .daddr = pkt.ip.daddr},
+    .tcp = {.source = pkt.tcp.source, .dest = pkt.tcp.dest, .doff = 5, .ack = 1},
+    .data = {'a', 'b', 'c', 'd'},
+  };
+  struct {
+    struct ethhdr eth;
+    struct iphdr ip;
+    struct udphdr udp;
+    __u8 data[4];
+  } __attribute__((packed)) udp_out;
+
+  // Overtaken keepalive across wraparound and repeated critical window probe.
+  const struct {
+    __u32 seq;
+    __u16 len;
+  } probes[] = {
+    {15, 0},          // Ordinary keepalive (ack_seq - 1).
+    {0xfffffff0, 0},  // Keepalive overtaken by newer data across wraparound.
+    {15, 1},          // Retransmitted critical window probe.
+  };
+  for (size_t i = 0; i < sizeof_array(probes); i++) {
+    peer.stale_tstamp = 0;
+    seg.ip.tot_len = htons(sizeof(seg.ip) + sizeof(seg.tcp) + probes[i].len);
+    seg.tcp.seq = htonl(probes[i].seq);
+    seg.tcp.psh = 0;
+    assert(bpf_map_update_elem(conns_fd, &key, &peer, BPF_ANY) == 0);
+    LIBBPF_OPTS(bpf_test_run_opts, ka, .data_in = &seg,
+                .data_size_in = offsetof(typeof(seg), data) + probes[i].len);
+    control_packets = 0;
+    assert(bpf_prog_test_run_opts(prog_fd, &ka) == 0 && ka.retval == XDP_DROP);
+    assert(ring_buffer__consume(rb) == 1 && control_packets == 1);
+    assert(last_control.flags == TCP_FLAG_ACK && last_control.seq == peer.seq &&
+           last_control.ack_seq == peer.ack_seq);
+    assert(bpf_map_lookup_elem_flags(conns_fd, &key, &peer, BPF_F_LOCK) == 0);
+    assert(peer.ack_seq == 16 && peer.stale_tstamp == 0);
+  }
+
+  // Reordered 0-byte, 1-byte, and multi-byte UDP datagrams behind ack_seq must
+  // still be restored as UDP and leave ack_seq at the highest byte seen.
+  const struct {
+    __u32 seq;
+    __u16 len;
+    bool psh;
+  } reordered[] = {
+    {15, 0, true},
+    {15, 1, true},
+    {0xfffffff8, 4, false},
+  };
+  for (size_t i = 0; i < sizeof_array(reordered); i++) {
+    seg.ip.tot_len = htons(sizeof(seg.ip) + sizeof(seg.tcp) + reordered[i].len);
+    seg.tcp.seq = htonl(reordered[i].seq);
+    seg.tcp.psh = reordered[i].psh;
+    assert(bpf_map_update_elem(conns_fd, &key, &peer, BPF_ANY) == 0);
+    LIBBPF_OPTS(bpf_test_run_opts, ro, .data_in = &seg,
+                .data_size_in = offsetof(typeof(seg), data) + reordered[i].len,
+                .data_out = &udp_out, .data_size_out = sizeof(udp_out));
+    control_packets = 0;
+    assert(bpf_prog_test_run_opts(prog_fd, &ro) == 0 && ro.retval == XDP_PASS);
+    assert(udp_out.ip.protocol == IPPROTO_UDP &&
+           ntohs(udp_out.udp.len) == sizeof(udp_out.udp) + reordered[i].len);
+    assert(ring_buffer__consume(rb) == 0 && control_packets == 0);
+    assert(bpf_map_lookup_elem_flags(conns_fd, &key, &peer, BPF_F_LOCK) == 0);
+    assert(peer.ack_seq == 16);
+  }
+  puts("BPF overtaken keepalive and reordered data tests passed");
+
   // Hold the timer's snapshot across the actual XDP program invocation.
   // Delay ring consumption until after the timeout has tried to commit.
   int update_fd = bpf_program__fd(skel->progs.update_conn);

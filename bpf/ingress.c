@@ -56,6 +56,12 @@ static __always_inline __u32 next_ack_seq(struct tcphdr* tcp, __u16 payload_len)
   return ntohl(tcp->seq) + payload_len + tcp->syn;
 }
 
+static __always_inline void advance_ack_seq(struct connection* conn, struct tcphdr* tcp,
+                                            __u16 payload_len) {
+  __u32 ack = next_ack_seq(tcp, payload_len);
+  if ((__s32)(ack - conn->ack_seq) > 0) conn->ack_seq = ack;
+}
+
 // Track ACKs on all established traffic so a keepalive reply cannot count the
 // same progress twice. Signed differences handle sequence number wraparound.
 static __always_inline bool advance_peer_ack(struct connection* conn, const struct tcphdr* tcp) {
@@ -369,8 +375,9 @@ int ingress_handler(struct xdp_md* xdp) {
 
     br_likely case CONN_ESTABLISHED:
       ack_advanced = advance_peer_ack(conn, tcp);
-      if (ntohl(tcp->seq) == conn->ack_seq - 1 && payload_len < 2) {
-        // Received keepalive; send keepalive ACK
+      if (!tcp->psh && payload_len < 2 && (__s32)(ntohl(tcp->seq) - conn->ack_seq) < 0) {
+        // Received keepalive (including one overtaken by newer data) or a retransmitted window
+        // probe; reply with ACK.
         //
         // XXX: There's a trivial edge case where the last transmitted data packet from peer is lost
         // and `conn->ack_seq` is not updated. In this case keepalive packets are indistinguishable
@@ -379,7 +386,7 @@ int ingress_handler(struct xdp_md* xdp) {
         flags |= TCP_FLAG_ACK;
         refresh_stale = false;
         seq = conn->seq;
-        ack_seq = conn->ack_seq;  // TODO: next_ack_seq?
+        ack_seq = conn->ack_seq;
       } else if (conn->keepalive_sent && !tcp->psh && payload_len == 0) {
         // An empty UDP datagram carries PSH even while a keepalive is pending.
         will_send_ctrl_packet = false;
@@ -387,7 +394,8 @@ int ingress_handler(struct xdp_md* xdp) {
         conn->keepalive_sent = false;
       } else if (!tcp->psh && payload_len == 1) {
         // Received window probe; send window update
-        ack_seq = conn->ack_seq = next_ack_seq(tcp, 1);
+        advance_ack_seq(conn, tcp, 1);
+        ack_seq = conn->ack_seq;
         flags |= TCP_FLAG_ACK;
         seq = conn->seq;
         conn->window = DEFAULT_WINDOW;
@@ -402,7 +410,7 @@ int ingress_handler(struct xdp_md* xdp) {
           break;
         }
         will_send_ctrl_packet = will_drop = false;
-        conn->ack_seq = next_ack_seq(tcp, payload_len);
+        advance_ack_seq(conn, tcp, payload_len);
         __u32 upper_bound = DEFAULT_WINDOW / 2;
         __u32 lower_bound = DEFAULT_WINDOW / 4;
         if (random % (upper_bound - lower_bound) + lower_bound >= conn->window) {
