@@ -90,6 +90,19 @@
 
 #define UNUSED(x) (void)(x)
 
+// BPF aligns 64-bit integers to 8 bytes, but i386 and some other 32-bit ABIs
+// align them to 4. Use this for 64-bit fields of structures shared with BPF.
+#ifndef __aligned_u64
+#define __aligned_u64 __u64 __attribute__((aligned(8)))
+#endif
+
+// Pin the layout of a structure shared between the CLI and BPF programs.
+#define ASSERT_LAYOUT(type, size, align)                               \
+  _Static_assert(sizeof(type) == (size), "size of " #type " differs"); \
+  _Static_assert(_Alignof(type) == (align), "alignment of " #type " differs")
+#define ASSERT_OFFSET(type, field, off) \
+  _Static_assert(__builtin_offsetof(type, field) == (off), "offset of " #field " differs")
+
 // act_bpf maps unknown return values to TC_ACT_UNSPEC, continuing to later filters.
 // Returning TC_ACT_UNSPEC directly selects our configured default, TC_ACT_STOLEN.
 #define MIMIC_TC_CONTINUE (-2)
@@ -364,9 +377,9 @@ struct connection {
     __u32 peer_ack_seq;
   };
 
-  __u64 retry_tstamp, reset_tstamp, stale_tstamp;
-  __u64 wprobe_tstamp;
-  __u64 pktbuf;
+  __aligned_u64 retry_tstamp, reset_tstamp, stale_tstamp;
+  __aligned_u64 wprobe_tstamp;
+  __aligned_u64 pktbuf;
   __u32 local_isn, peer_isn;  // Initial sequence numbers for recognizing handshake retries.
 };
 
@@ -484,9 +497,31 @@ struct rb_item {
       struct conn_tuple conn_key;
       __u16 len;
     } store_packet;
-    __u64 pktbuf;
+    __aligned_u64 pktbuf;
   };
   // additional buffer follows
 };
+
+// Map keys and values, ring buffer records and the .bss section must match.
+ASSERT_LAYOUT(struct filter, 20, 4);
+ASSERT_OFFSET(struct filter, ip, 4);
+ASSERT_LAYOUT(struct filter_settings, 16, 2);
+ASSERT_LAYOUT(struct filter_info, 144, 2);
+ASSERT_OFFSET(struct filter_info, settings, 128);
+ASSERT_LAYOUT(struct conn_tuple, 36, 4);
+ASSERT_LAYOUT(struct connection, 104, 8);
+ASSERT_OFFSET(struct connection, settings, 28);
+ASSERT_OFFSET(struct connection, peer_ack_seq, 48);
+ASSERT_OFFSET(struct connection, retry_tstamp, 56);
+ASSERT_OFFSET(struct connection, pktbuf, 88);
+ASSERT_OFFSET(struct connection, peer_isn, 100);
+ASSERT_LAYOUT(struct send_options, 52, 4);
+ASSERT_LAYOUT(struct log_event, 56, 4);
+ASSERT_OFFSET(struct log_event, info, 4);
+ASSERT_LAYOUT(struct rb_item, 64, 8);
+ASSERT_OFFSET(struct rb_item, log_event, 8);
+ASSERT_OFFSET(struct rb_item, store_packet.len, 44);
+ASSERT_OFFSET(struct rb_item, pktbuf, 8);
+ASSERT_LAYOUT(enum link_type, 4, 4);
 
 #endif  // MIMIC_COMMON_DEFS_H

@@ -13,11 +13,15 @@ struct conn_update {
     CONN_TIMEOUT,
     CONN_RETIRE,
   } action;
-  __u64 retry_tstamp, reset_tstamp, stale_tstamp, pktbuf;
-  __u64 value;  // New buffer for CONN_SET_PKTBUF, current time otherwise.
+  __aligned_u64 retry_tstamp, reset_tstamp, stale_tstamp, pktbuf;
+  __aligned_u64 value;  // New buffer for CONN_SET_PKTBUF, current time otherwise.
   enum conn_state state;
   __u32 reserved;
 };
+
+ASSERT_LAYOUT(struct conn_update, 88, 8);
+ASSERT_OFFSET(struct conn_update, retry_tstamp, 40);
+ASSERT_OFFSET(struct conn_update, state, 80);
 
 static __always_inline bool conn_apply_update(struct connection* conn,
                                               const struct conn_update* u) {
