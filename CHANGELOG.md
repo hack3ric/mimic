@@ -1,5 +1,9 @@
 # Changelog for Mimic
 
+## 0.8.0 (202?-??-??)
+
+- ...
+
 ## 0.7.2 (2026-12-18)
 
 - Reload filters, connection defaults and logging with SIGHUP or `systemctl reload mimic@<interface>` without dropping connections that still match ([#37](https://github.com/hack3ric/mimic/issues/37))
