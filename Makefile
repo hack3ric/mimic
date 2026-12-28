@@ -122,6 +122,8 @@ CFLAGS += -DMIMIC_RUNTIME_DIR="\"$(RUNTIME_DIR)\""
 # Rules
 
 mkdir_p = mkdir -p $(@D)
+comma := ,
+wrap_flags = $(patsubst %,-Wl$(comma)--wrap=%,$(sort $(shell sed -nE '/^[[:space:]/*]/d; s/.*__wrap_([A-Za-z0-9_]+).*/\1/p' $<)))
 check_options := out/.options.$(shell echo $(BPF_CC) $(CC) $(BPFTOOL) $(BPF_CFLAGS) $(CFLAGS) $(LDFLAGS) $(if $(BPF_USE_SYSTEM_VMLINUX),$(KERNEL_VMLINUX)) | sha256sum | awk '{ print $$1 }')
 
 out/.options.%:
@@ -154,11 +156,7 @@ out/test-config: tests/config.c $(mimic_obj) $(mimic_headers)
 
 out/test-memory: tests/memory.c $(mimic_obj) $(mimic_headers)
 	$(mkdir_p)
-	$(CC) $(CFLAGS) $< $(filter-out src/main.o src/run.o,$(mimic_obj)) -o $@ $(LDFLAGS) \
-		-Wl,--wrap=malloc,--wrap=calloc,--wrap=free \
-		-Wl,--wrap=bpf_map__lookup_elem,--wrap=bpf_prog_test_run_opts,--wrap=socket \
-		-Wl,--wrap=bpf_map_lookup_elem,--wrap=bpf_map_lookup_and_delete_elem_flags \
-		-Wl,--wrap=bpf_map_get_next_key,--wrap=bpf_map_lookup_elem_flags,--wrap=bpf_map_delete_elem
+	$(CC) $(CFLAGS) $< $(filter-out src/main.o src/run.o,$(mimic_obj)) -o $@ $(LDFLAGS) $(wrap_flags)
 
 out/test-pktbuf-bpf: tests/pktbuf-bpf.c $(mimic_headers) $(check_options)
 	$(mkdir_p)
@@ -166,7 +164,7 @@ out/test-pktbuf-bpf: tests/pktbuf-bpf.c $(mimic_headers) $(check_options)
 
 out/test-epoll-failure: tests/epoll-failure.c $(mimic_obj)
 	$(mkdir_p)
-	$(CC) $(CFLAGS) $< $(mimic_obj) -o $@ $(LDFLAGS) -Wl,--wrap=epoll_create1
+	$(CC) $(CFLAGS) $< $(mimic_obj) -o $@ $(LDFLAGS) $(wrap_flags)
 
 out/test-pass.bpf.o: tests/pass.bpf.c $(mimic_bpf_headers) $(check_options)
 	$(mkdir_p)
