@@ -140,20 +140,26 @@ static void test_retire_unmatched(void) {
   struct conn_tuple key = {.local_port = 1};
   struct packet_buf* buf = packet_buf_new(&key);
   assert(buf && packet_buf_push(buf, packet, sizeof(packet)) == 0);
-  map_conns[0] = (struct connection){.pktbuf = (__u64)(uintptr_t)buf};
+  map_conns[0] = (struct connection){.state = CONN_SYN_RECV, .pktbuf = (__u64)(uintptr_t)buf};
   map_conns[1] = (struct connection){.state = CONN_ESTABLISHED};
   present[0] = present[1] = true;
   lookup_error = -EIO;
-  assert(retire_unmatched(0, 0, loopback) == -EIO && present[0] && present[1]);
+  assert(retire_unmatched(0, 0, 0, loopback) == -EIO && present[0] && present[1]);
   lookup_error = 0;
-  assert(retire_unmatched(0, 0, loopback) == 0);
-  assert(!present[0] && present[1] && allocations == 0);
+  assert(retire_unmatched(0, 0, 0, loopback) == 0);
+  assert(!present[0] && map_conns[0].retiring && present[1] && allocations == 0);
   present[1] = false;
 
   // A queued consume event owns a detached buffer after the map entry is gone.
   buf = packet_buf_new(&key);
   assert(buf && packet_buf_push(buf, packet, sizeof(packet)) == 0);
   struct rb_item item = {.type = RB_ITEM_CONSUME_PKTBUF, .pktbuf = (__u64)(uintptr_t)buf};
+  map_conns[0] = (struct connection){.state = CONN_SYN_RECV, .pktbuf = item.pktbuf};
+  present[0] = true;
+  ack_before_update = true;
+  assert(retire_unmatched(0, 0, 0, loopback) == -EAGAIN);
+  assert(present[0] && !map_conns[0].retiring && !map_conns[0].pktbuf);
+  assert(retire_unmatched(0, 0, 0, loopback) == 0 && !present[0] && allocations > 0);
   assert(handle_rb_event(&ctx, &item, sizeof(item)) == 0 && allocations == 0);
   item = (struct rb_item){.type = RB_ITEM_SEND_OPTIONS, .send_options.conn = key};
   assert(discard_rb_event(&ctx, &item));

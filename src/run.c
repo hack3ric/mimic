@@ -274,7 +274,7 @@ static int connection_matches(int fd, const struct conn_tuple* conn) {
   return err == -ENOENT ? 0 : err ?: 1;
 }
 
-static int retire_unmatched(int conns_fd, int whitelist_fd, struct interface iface) {
+static int retire_unmatched(int conns_fd, int update_fd, int whitelist_fd, struct interface iface) {
   struct bpf_map_iter iter = {.map_fd = conns_fd, .map_name = "mimic_conns"};
   struct conn_tuple next;
   int more = try(bpf_map_iter_next(&iter, &next));
@@ -284,7 +284,12 @@ static int retire_unmatched(int conns_fd, int whitelist_fd, struct interface ifa
     more = try(bpf_map_iter_next(&iter, &next));
     if (try(connection_matches(whitelist_fd, &key))) continue;
     struct connection conn;
-    int err = bpf_map_lookup_and_delete_elem_flags(conns_fd, &key, &conn, BPF_F_LOCK);
+    int err = bpf_map_lookup_elem_flags(conns_fd, &key, &conn, BPF_F_LOCK);
+    if (err == -ENOENT) continue;
+    try(err);
+    // Leave pktbuf attached for deletion unless a packet handler already claimed it.
+    if (!try(update_conn(update_fd, &key, &conn, CONN_RETIRE, 0))) return -EAGAIN;
+    err = bpf_map_lookup_and_delete_elem_flags(conns_fd, &key, &conn, BPF_F_LOCK);
     if (err == -ENOENT) continue;
     try(err);
     if (conn.state != CONN_IDLE) send_ctrl_packet(&key, TCP_FLAG_RST, conn.seq, 0, 0, iface);
@@ -703,7 +708,7 @@ static inline int run_bpf(struct run_args* args, const struct run_args* base, in
         __u64 expirations;
         read(timer, &expirations, sizeof(expirations));
         if (retire_pending) {
-          retire_pending = retire_unmatched(mimic_conns_fd, active.fd, iface) < 0;
+          retire_pending = retire_unmatched(mimic_conns_fd, ctx.update_fd, active.fd, iface) < 0;
           if (retire_pending) continue;
         }
         struct timespec ts;
@@ -728,7 +733,7 @@ static inline int run_bpf(struct run_args* args, const struct run_args* base, in
         log_error(_("configuration reload failed, keeping previous configuration"));
       } else {
         live_bss->log_verbosity = log_get_verbosity();
-        retcode = retire_unmatched(mimic_conns_fd, active.fd, iface);
+        retcode = retire_unmatched(mimic_conns_fd, ctx.update_fd, active.fd, iface);
         retire_pending = retcode < 0;
         if (retire_pending)
           log_error(_("failed to retire unmatched connections, will retry: %s"),

@@ -44,7 +44,6 @@ static __always_inline bool conn_apply_update(struct connection* conn,
       conn_reset(conn, u->value);
       break;
     case CONN_RETIRE:
-      if (conn->state != CONN_IDLE && conn->state != CONN_ESTABLISHED) return false;
       // Map deletion cannot run under a spin lock. Block packet handlers
       // from reusing this entry between the unlock and the deletion.
       conn->retiring = true;
