@@ -147,7 +147,7 @@ int ingress_handler(struct xdp_md* xdp) {
   struct iphdr* ipv4 = NULL;
   struct ipv6hdr* ipv6 = NULL;
   __u8* ipv6_proto = NULL;
-  __u32 l2_end, ip_end, transport_len, ip_proto = 0;
+  __u32 l2_end, ip_end, ip_len, hdr_len;
 
   switch (link_type) {
     case LINK_ETH:
@@ -155,8 +155,8 @@ int ingress_handler(struct xdp_md* xdp) {
       decl_pass(struct ethhdr, eth, 0, xdp);
       __u16 eth_proto = ntohs(eth->h_proto);
       switch (eth_proto) {
-        case ETH_P_IP: redecl_drop(struct iphdr, ipv4, l2_end, xdp); break;
-        case ETH_P_IPV6: redecl_drop(struct ipv6hdr, ipv6, l2_end, xdp); break;
+        case ETH_P_IP: redecl_pass(struct iphdr, ipv4, l2_end, xdp); break;
+        case ETH_P_IPV6: redecl_pass(struct ipv6hdr, ipv6, l2_end, xdp); break;
         default: return XDP_PASS;
       }
       break;
@@ -169,41 +169,40 @@ int ingress_handler(struct xdp_md* xdp) {
           ipv4 = NULL;
           redecl_pass(struct ipv6hdr, ipv6, 0, xdp);
           break;
-        default: return XDP_DROP;
+        default: return XDP_PASS;
       }
       break;
-    default: return XDP_DROP;
+    default: return XDP_PASS;
   }
 
   if (ipv4) {
-    if (ipv4_is_fragment(ipv4)) return XDP_PASS;
-    __u32 ip_hdr_len = ipv4->ihl << 2;
-    __u32 tot_len = ntohs(ipv4->tot_len);
-    if (ip_hdr_len < sizeof(*ipv4) || tot_len < ip_hdr_len) return XDP_DROP;
-    ip_end = l2_end + ip_hdr_len;
-    transport_len = tot_len - ip_hdr_len;
-    ip_proto = ipv4->protocol;
+    if (ipv4->protocol != IPPROTO_TCP || ipv4_is_fragment(ipv4)) return XDP_PASS;
+    hdr_len = ipv4->ihl << 2;
+    // Keep the port lookup outside the fixed header. Reject a short IHL only after a match.
+    ip_end = l2_end + max(hdr_len, sizeof(*ipv4));
+    ip_len = ntohs(ipv4->tot_len);
   } else if (ipv6) {
-    __u32 ext_len;
-    ipv6_proto = ipv6_transport_proto(ipv6, xdp_data_end(xdp), &ext_len, false);
-    if (!ipv6_proto) return XDP_DROP;
-    ip_proto = *ipv6_proto;
-    ip_end = l2_end + sizeof(*ipv6) + ext_len;
-    transport_len = ntohs(ipv6->payload_len) - ext_len;
+    ipv6_proto = ipv6_transport_proto(ipv6, xdp_data_end(xdp), &hdr_len, false);
+    if (!ipv6_proto || *ipv6_proto != IPPROTO_TCP) return XDP_PASS;
+    ip_end = l2_end + sizeof(*ipv6) + hdr_len;
+    ip_len = ntohs(ipv6->payload_len);
+  } else {
+    return XDP_PASS;
   }
 
-  if (ip_proto != IPPROTO_TCP) return XDP_PASS;
   decl_pass(struct tcphdr, tcp, ip_end, xdp);
-
   struct filter_settings* settings = matches_whitelist(QUARTET_TCP);
   if (!settings) return XDP_PASS;
-  struct conn_tuple conn_key = gen_conn_key(QUARTET_TCP);
+
+  if ((ipv4 && hdr_len < sizeof(*ipv4)) || hdr_len > ip_len) return XDP_DROP;
+  __u32 transport_len = ip_len - hdr_len;
   __u32 tcp_hdr_len = tcp->doff << 2;
   if (tcp_hdr_len < sizeof(*tcp) || tcp_hdr_len > transport_len ||
       ip_end + transport_len > bpf_xdp_get_buff_len(xdp))
     return XDP_DROP;
   __u32 payload_len = transport_len - tcp_hdr_len;
 
+  struct conn_tuple conn_key = gen_conn_key(QUARTET_TCP);
   log_tcp(true, &conn_key, tcp, payload_len);
   struct connection* conn = bpf_map_lookup_elem(&mimic_conns, &conn_key);
 

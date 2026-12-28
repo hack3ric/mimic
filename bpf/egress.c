@@ -50,7 +50,7 @@ int egress_handler(struct __sk_buff* skb) {
   struct iphdr* ipv4 = NULL;
   struct ipv6hdr* ipv6 = NULL;
   __u8* ipv6_proto = NULL;
-  __u32 l2_end, ip_end, ip_len = 0, transport_len = 0, ip_proto = 0;
+  __u32 l2_end, ip_end, ip_len, hdr_len;
 
   switch (link_type) {
     case LINK_ETH:
@@ -58,8 +58,8 @@ int egress_handler(struct __sk_buff* skb) {
       decl_continue(struct ethhdr, eth, 0, skb);
       __u16 eth_proto = ntohs(eth->h_proto);
       switch (eth_proto) {
-        case ETH_P_IP: redecl_shot(struct iphdr, ipv4, l2_end, skb); break;
-        case ETH_P_IPV6: redecl_shot(struct ipv6hdr, ipv6, l2_end, skb); break;
+        case ETH_P_IP: redecl_continue(struct iphdr, ipv4, l2_end, skb); break;
+        case ETH_P_IPV6: redecl_continue(struct ipv6hdr, ipv6, l2_end, skb); break;
         default: return MIMIC_TC_CONTINUE;
       }
       break;
@@ -75,38 +75,35 @@ int egress_handler(struct __sk_buff* skb) {
         default: return MIMIC_TC_CONTINUE;
       }
       break;
-    default: return TC_ACT_SHOT;
+    default: return MIMIC_TC_CONTINUE;
   }
 
   if (ipv4) {
-    if (ipv4_is_fragment(ipv4)) return MIMIC_TC_CONTINUE;
-    __u32 ip_hdr_len = ipv4->ihl << 2;
-    __u32 tot_len = ntohs(ipv4->tot_len);
-    if (ip_hdr_len < sizeof(*ipv4) || tot_len < ip_hdr_len) return TC_ACT_SHOT;
-    ip_end = l2_end + ip_hdr_len;
-    ip_len = tot_len;
-    transport_len = tot_len - ip_hdr_len;
-    ip_proto = ipv4->protocol;
+    if (ipv4->protocol != IPPROTO_UDP || ipv4_is_fragment(ipv4)) return MIMIC_TC_CONTINUE;
+    hdr_len = ipv4->ihl << 2;
+    // Keep the port lookup outside the fixed header. Reject a short IHL only after a match.
+    ip_end = l2_end + max(hdr_len, sizeof(*ipv4));
+    ip_len = ntohs(ipv4->tot_len);
   } else if (ipv6) {
-    __u32 ext_len;
-    ipv6_proto = ipv6_transport_proto(ipv6, skb_data_end(skb), &ext_len, true);
-    if (!ipv6_proto) return TC_ACT_SHOT;
-    ip_proto = *ipv6_proto;
-    ip_end = l2_end + sizeof(*ipv6) + ext_len;
+    ipv6_proto = ipv6_transport_proto(ipv6, skb_data_end(skb), &hdr_len, true);
+    if (!ipv6_proto || *ipv6_proto != IPPROTO_UDP) return MIMIC_TC_CONTINUE;
+    ip_end = l2_end + sizeof(*ipv6) + hdr_len;
     ip_len = ntohs(ipv6->payload_len);
-    transport_len = ip_len - ext_len;
+  } else {
+    return MIMIC_TC_CONTINUE;
   }
 
-  if (ip_proto != IPPROTO_UDP) return MIMIC_TC_CONTINUE;
   decl_continue(struct udphdr, udp, ip_end, skb);
-
-  __u64 tstamp = bpf_ktime_get_boot_ns();
-
   struct filter_settings* settings = matches_whitelist(QUARTET_UDP);
   if (!settings) return MIMIC_TC_CONTINUE;
+
+  if ((ipv4 && hdr_len < sizeof(*ipv4)) || hdr_len > ip_len) return TC_ACT_SHOT;
+  __u32 transport_len = ip_len - hdr_len;
   __u16 udp_len = ntohs(udp->len);
   if (udp_len < sizeof(*udp) || udp_len > transport_len || ip_end + udp_len > skb->len)
     return TC_ACT_SHOT;
+
+  __u64 tstamp = bpf_ktime_get_boot_ns();
   struct conn_tuple conn_key = gen_conn_key(QUARTET_UDP);
   struct connection* conn = bpf_map_lookup_elem(&mimic_conns, &conn_key);
   if (unlikely(!conn)) {

@@ -90,6 +90,81 @@ static struct connection run_packet(int fd, const struct conn_tuple* key,
   return after;
 }
 
+static void assert_passthrough(int prog, const void* input, size_t len, __u32 action) {
+  void* output = malloc(len);
+  assert(output);
+  LIBBPF_OPTS(bpf_test_run_opts, opts, .data_in = input, .data_size_in = len, .data_out = output,
+              .data_size_out = len);
+  assert(bpf_prog_test_run_opts(prog, &opts) == 0);
+  assert(opts.retval == action);
+  assert(opts.data_size_out == len && !memcmp(input, output, len));
+  free(output);
+}
+
+static void test_unmatched(struct mimic_bpf* skel, const struct conn_tuple* key) {
+  int ingress = bpf_program__fd(skel->progs.ingress_handler);
+  int egress = bpf_program__fd(skel->progs.egress_handler);
+  struct tcp_packet v4 = incoming_tcp(key);
+  struct {
+    struct ethhdr eth;
+    struct ipv6hdr ip;
+    __u8 hop[8];
+    struct tcphdr tcp;
+  } __attribute__((packed)) v6 = {
+    .eth.h_proto = htons(ETH_P_IPV6),
+    .ip = {.version = 6, .nexthdr = IPPROTO_HOPOPTS},
+    .hop = {IPPROTO_TCP, 0, 0xc2, 4, 0, 1, 0, 8},
+    .tcp = v4.tcp,
+  };
+
+  // BIG TCP uses zero IP lengths before segmentation. Include the IPv6 Jumbo Payload option.
+  v4.ip.tot_len = 0;
+  size_t len = sizeof(struct ethhdr) + sizeof(struct ipv6hdr) + sizeof(v6.hop) + 65536;
+  __u8* big = calloc(1, len);
+  assert(big);
+  memcpy(big, &v4, sizeof(v4));
+  assert_passthrough(egress, big, sizeof(struct ethhdr) + 65536, MIMIC_TC_CONTINUE);
+  memcpy(big, &v6, sizeof(v6));
+  assert_passthrough(egress, big, len, MIMIC_TC_CONTINUE);
+  free(big);
+
+  // Two 2048-byte options headers put the routing header beyond the linear
+  // head on kernels with 4 KiB pages. The whole packet is still present.
+  struct {
+    struct ethhdr eth;
+    struct ipv6hdr ip;
+    __u8 hop[2048], dest[2048], routing[8], icmp[8];
+  } __attribute__((packed)) chain = {
+    .eth.h_proto = htons(ETH_P_IPV6),
+    .ip = {.version = 6,
+           .nexthdr = IPPROTO_HOPOPTS,
+           .payload_len = htons(sizeof(chain) - offsetof(typeof(chain), hop))},
+    .hop = {IPPROTO_DSTOPTS, 255},
+    .dest = {IPPROTO_ROUTING, 255},
+    .routing = {IPPROTO_ICMPV6, 0},
+  };
+  assert_passthrough(egress, &chain, sizeof(chain), MIMIC_TC_CONTINUE);
+  assert_passthrough(ingress, &chain, sizeof(chain), XDP_PASS);
+
+  // Even a candidate protocol with inconsistent lengths must match a filter before a drop.
+  assert_passthrough(ingress, &v4, sizeof(v4), XDP_PASS);
+  v4.ip.protocol = IPPROTO_UDP;
+  assert_passthrough(egress, &v4, sizeof(v4), MIMIC_TC_CONTINUE);
+  v6.ip.payload_len = htons(4);
+  assert_passthrough(ingress, &v6, sizeof(v6), XDP_PASS);
+  v6.hop[0] = IPPROTO_UDP;
+  assert_passthrough(egress, &v6, sizeof(v6), MIMIC_TC_CONTINUE);
+
+  // TC's test runner rejects truncated base IP headers before calling the program.
+  assert_passthrough(ingress, &v4, offsetof(struct tcp_packet, tcp) - 1, XDP_PASS);
+  assert_passthrough(ingress, &v6, offsetof(typeof(v6), hop) - 1, XDP_PASS);
+  size_t short_ext = offsetof(typeof(v6), tcp) - 1;
+  assert_passthrough(ingress, &v6, short_ext, XDP_PASS);
+  assert_passthrough(egress, &v6, short_ext, MIMIC_TC_CONTINUE);
+  struct conn_tuple next;
+  assert(bpf_map_get_next_key(bpf_map__fd(skel->maps.mimic_conns), NULL, &next) == -ENOENT);
+}
+
 static void test_length_bounds(struct mimic_bpf* skel, const struct conn_tuple* key) {
   int fd = bpf_map__fd(skel->maps.mimic_conns);
   int ingress = bpf_program__fd(skel->progs.ingress_handler);
@@ -450,6 +525,17 @@ static void test_ipv6_extensions(struct mimic_bpf* skel, int whitelist_fd, size_
   assert(conn.ack_seq == data_seq + data_len);
   if (padding) return;
 
+  // Once a filter matches, the extensions must fit the declared payload before conversion.
+  wire.hdr.ip.payload_len = htons(ext_len - 1);
+  rx.data_out = NULL;
+  rx.data_size_out = 0;
+  assert(bpf_prog_test_run_opts(bpf_program__fd(skel->progs.ingress_handler), &rx) == 0);
+  assert(rx.retval == XDP_DROP);
+  input.hdr.ip.payload_len = htons(ext_len - 1);
+  assert(bpf_prog_test_run_opts(bpf_program__fd(skel->progs.egress_handler), &tx) == 0);
+  assert(tx.retval == TC_ACT_SHOT);
+  input.hdr.ip.payload_len = htons(ext_len + udp_len);
+
   // act_csum skips atomic fragments and mobility headers, even with a complete UDP payload.
   const __u8 skipped[] = {IPPROTO_FRAGMENT, IPPROTO_MH};
   for (size_t i = 0; i < sizeof_array(skipped); i++) {
@@ -674,8 +760,11 @@ int main(void) {
   int prog_fd = bpf_program__fd(skel->progs.ingress_handler);
   int whitelist_fd = whitelist_create();
   assert(whitelist_fd >= 0);
-  assert(bpf_map_update_elem(whitelist_fd, &f, &info, BPF_ANY) == 0);
   assert(whitelist_activate(bpf_map__fd(skel->maps.mimic_filters), whitelist_fd) == 0);
+  test_unmatched(skel, &key);
+  assert(ring_buffer__consume(rb) == 0);
+  puts("BPF unmatched packet tests passed");
+  assert(bpf_map_update_elem(whitelist_fd, &f, &info, BPF_ANY) == 0);
   test_ipv4_fragments(skel, &key, false);
   test_ipv4_fragments(skel, &key, true);
   puts("BPF IPv4 fragment tests passed");

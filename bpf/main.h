@@ -207,8 +207,8 @@ static inline bool ipv6_is_ext(__u8 nexthdr) {
   }
 }
 
-// Return the field that names the transport protocol. IPv6 payload_len includes
-// the extension headers, so callers also need their combined length.
+// Walk only directly accessible headers. Callers validate the declared payload
+// length after matching the ports. BIG TCP can have a zero length here.
 static __always_inline __u8* ipv6_transport_proto(struct ipv6hdr* ipv6, void* data_end,
                                                   __u32* ext_len, bool tc_csum) {
   __u8* next = &ipv6->nexthdr;
@@ -227,7 +227,6 @@ static __always_inline __u8* ipv6_transport_proto(struct ipv6hdr* ipv6, void* da
     len += (opt->hdrlen + 1) << 3;
     next = &opt->nexthdr;
   }
-  if (len > ntohs(ipv6->payload_len)) return NULL;
   *ext_len = len;
   return next;
 }
