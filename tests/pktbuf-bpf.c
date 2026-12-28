@@ -50,6 +50,46 @@ static int handle_event(void* ctx, void* data, size_t len) {
   return 0;
 }
 
+struct tcp_packet {
+  struct ethhdr eth;
+  struct iphdr ip;
+  struct tcphdr tcp;
+  __u8 data[40];
+} __attribute__((packed));
+
+struct udp_packet {
+  struct ethhdr eth;
+  struct iphdr ip;
+  struct udphdr udp;
+  __u8 data[20];
+} __attribute__((packed));
+
+static struct tcp_packet incoming_tcp(const struct conn_tuple* key) {
+  return (struct tcp_packet){
+    .eth.h_proto = htons(ETH_P_IP),
+    .ip = {.version = 4,
+           .ihl = 5,
+           .tot_len = htons(40),
+           .protocol = IPPROTO_TCP,
+           .saddr = key->remote.s6_addr32[3],
+           .daddr = key->local.s6_addr32[3]},
+    .tcp = {.source = htons(key->remote_port),
+            .dest = htons(key->local_port),
+            .doff = 5,
+            .seq = htonl(100)},
+  };
+}
+
+static struct connection run_packet(int fd, const struct conn_tuple* key,
+                                    const struct connection* before, int prog,
+                                    struct bpf_test_run_opts* opts) {
+  struct connection after;
+  assert(bpf_map_update_elem(fd, key, before, BPF_ANY) == 0);
+  assert(bpf_prog_test_run_opts(prog, opts) == 0);
+  assert(bpf_map_lookup_elem_flags(fd, key, &after, BPF_F_LOCK) == 0);
+  return after;
+}
+
 static void test_length_bounds(struct mimic_bpf* skel, const struct conn_tuple* key) {
   int fd = bpf_map__fd(skel->maps.mimic_conns);
   int ingress = bpf_program__fd(skel->progs.ingress_handler);
@@ -63,51 +103,30 @@ static void test_length_bounds(struct mimic_bpf* skel, const struct conn_tuple* 
   base.peer_window = DEFAULT_WINDOW;
   base.settings.padding = 8;
 
-  struct {
-    struct ethhdr eth;
-    struct iphdr ip;
-    struct tcphdr tcp;
-    __u8 data[10];
-  } __attribute__((packed)) rx = {
-    .eth.h_proto = htons(ETH_P_IP),
-    .ip = {.version = 4,
-           .ihl = 5,
-           .protocol = IPPROTO_TCP,
-           .saddr = key->remote.s6_addr32[3],
-           .daddr = key->local.s6_addr32[3]},
-    .tcp = {.source = htons(key->remote_port),
-            .dest = htons(key->local_port),
-            .doff = 5,
-            .seq = htonl(100),
-            .ack_seq = htonl(10),
-            .ack = 1,
-            .psh = 1},
-  };
-  struct {
-    struct ethhdr eth;
-    struct iphdr ip;
-    struct udphdr udp;
-    __u8 data[20];
-  } __attribute__((packed)) out;
+  struct tcp_packet rx = incoming_tcp(key);
+  rx.tcp.ack_seq = htonl(base.seq);
+  rx.tcp.ack = 1;
+  rx.tcp.psh = 1;
+  const __u32 headers = offsetof(struct tcp_packet, data);
+  const __u32 frame = headers + 10;
 
-  // Ingress: ihl < 5, tot_len < ihl * 4, truncated buffer, and payload_len < padding.
   const struct {
     __u8 ihl;
     __u16 tot_len;
     __u32 size_in;
   } bad_rx[] = {
-    {4, 40, sizeof(rx)}, {5, 16, sizeof(rx)}, {5, 60, offsetof(typeof(rx), data)},
-    {5, 44, sizeof(rx)},  // payload_len = 4 < padding = 8, with trailing frame bytes.
-    {5, 40, sizeof(rx)},  // payload_len = 0 < padding = 8 with PSH set.
+    {4, 40, frame},    // IHL below the IPv4 minimum.
+    {5, 16, frame},    // Total length shorter than the IP header.
+    {5, 60, headers},  // Truncated frame.
+    {5, 44, frame},    // Only four of the eight padding bytes fit within tot_len.
+    {5, 40, frame},    // Empty payload with PSH set and padding required.
   };
   for (size_t i = 0; i < sizeof_array(bad_rx); i++) {
     rx.ip.ihl = bad_rx[i].ihl;
     rx.ip.tot_len = htons(bad_rx[i].tot_len);
-    assert(bpf_map_update_elem(fd, key, &base, BPF_ANY) == 0);
-    LIBBPF_OPTS(bpf_test_run_opts, opts, .data_in = &rx, .data_size_in = bad_rx[i].size_in,
-                .data_out = &out, .data_size_out = sizeof(out));
-    assert(bpf_prog_test_run_opts(ingress, &opts) == 0 && opts.retval == XDP_DROP);
-    assert(bpf_map_lookup_elem_flags(fd, key, &got, BPF_F_LOCK) == 0);
+    LIBBPF_OPTS(bpf_test_run_opts, opts, .data_in = &rx, .data_size_in = bad_rx[i].size_in);
+    got = run_packet(fd, key, &base, ingress, &opts);
+    assert(opts.retval == XDP_DROP);
     assert(got.ack_seq == base.ack_seq && got.window == base.window && got.stale_tstamp == 0);
   }
 
@@ -115,30 +134,24 @@ static void test_length_bounds(struct mimic_bpf* skel, const struct conn_tuple* 
   rx.ip.ihl = 5;
   rx.ip.tot_len = htons(40);
   rx.tcp.psh = 0;
-  assert(bpf_map_update_elem(fd, key, &base, BPF_ANY) == 0);
-  LIBBPF_OPTS(bpf_test_run_opts, ctrl_opts, .data_in = &rx,
-              .data_size_in = offsetof(typeof(rx), data));
-  assert(bpf_prog_test_run_opts(ingress, &ctrl_opts) == 0 && ctrl_opts.retval == XDP_DROP);
-  assert(bpf_map_lookup_elem_flags(fd, key, &got, BPF_F_LOCK) == 0 && got.stale_tstamp != 0);
+  LIBBPF_OPTS(bpf_test_run_opts, ctrl_opts, .data_in = &rx, .data_size_in = headers);
+  got = run_packet(fd, key, &base, ingress, &ctrl_opts);
+  assert(ctrl_opts.retval == XDP_DROP && got.stale_tstamp != 0);
 
   // Empty UDP datagram carrying exact padding restores cleanly.
+  struct udp_packet out;
   rx.ip.tot_len = htons(48);
   rx.tcp.psh = 1;
-  assert(bpf_map_update_elem(fd, key, &base, BPF_ANY) == 0);
-  LIBBPF_OPTS(bpf_test_run_opts, ok_opts, .data_in = &rx,
-              .data_size_in = offsetof(typeof(rx), data) + 8, .data_out = &out,
-              .data_size_out = sizeof(out));
-  assert(bpf_prog_test_run_opts(ingress, &ok_opts) == 0 && ok_opts.retval == XDP_PASS);
-  assert(ok_opts.data_size_out == offsetof(typeof(out), data) && out.ip.protocol == IPPROTO_UDP);
+  LIBBPF_OPTS(bpf_test_run_opts, ok_opts, .data_in = &rx, .data_size_in = headers + 8,
+              .data_out = &out, .data_size_out = sizeof(out));
+  run_packet(fd, key, &base, ingress, &ok_opts);
+  assert(ok_opts.retval == XDP_PASS);
+  assert(ok_opts.data_size_out == offsetof(struct udp_packet, data) &&
+         out.ip.protocol == IPPROTO_UDP);
   assert(ntohs(out.ip.tot_len) == 28 && ntohs(out.udp.len) == sizeof(out.udp));
 
   // Egress: ihl < 5, tot_len < ihl * 4, udp.len < 8, udp.len > transport_len, truncated skb.
-  struct {
-    struct ethhdr eth;
-    struct iphdr ip;
-    struct udphdr udp;
-    __u8 data[20];
-  } __attribute__((packed)) tx = {
+  struct udp_packet tx = {
     .eth.h_proto = htons(ETH_P_IP),
     .ip = {.version = 4,
            .ihl = 5,
@@ -163,10 +176,10 @@ static void test_length_bounds(struct mimic_bpf* skel, const struct conn_tuple* 
     tx.ip.ihl = bad_tx[i].ihl;
     tx.ip.tot_len = htons(bad_tx[i].tot_len);
     tx.udp.len = htons(bad_tx[i].udp_len);
-    assert(bpf_map_update_elem(fd, key, &base, BPF_ANY) == 0);
     LIBBPF_OPTS(bpf_test_run_opts, opts, .data_in = &tx, .data_size_in = bad_tx[i].size_in);
-    assert(bpf_prog_test_run_opts(egress, &opts) == 0 && opts.retval == TC_ACT_SHOT);
-    assert(bpf_map_lookup_elem_flags(fd, key, &got, BPF_F_LOCK) == 0 && got.seq == base.seq);
+    got = run_packet(fd, key, &base, egress, &opts);
+    assert(opts.retval == TC_ACT_SHOT);
+    assert(got.seq == base.seq);
   }
 
   // Egress: drop datagrams whose expanded IPv4 tot_len would wrap past 65535.
@@ -182,11 +195,10 @@ static void test_length_bounds(struct mimic_bpf* skel, const struct conn_tuple* 
     tx.udp.len = htons(wraps[i].tot_len - sizeof(tx.ip));
     memcpy(big, &tx, offsetof(typeof(tx), data));
     base.settings.padding = wraps[i].padding;
-    assert(bpf_map_update_elem(fd, key, &base, BPF_ANY) == 0);
     LIBBPF_OPTS(bpf_test_run_opts, opts, .data_in = big,
                 .data_size_in = sizeof(struct ethhdr) + wraps[i].tot_len);
-    assert(bpf_prog_test_run_opts(egress, &opts) == 0 && opts.retval == TC_ACT_SHOT);
-    assert(bpf_map_lookup_elem_flags(fd, key, &got, BPF_F_LOCK) == 0);
+    got = run_packet(fd, key, &base, egress, &opts);
+    assert(opts.retval == TC_ACT_SHOT);
     assert(got.seq == base.seq && got.peer_window == base.peer_window);
   }
   free(big);
@@ -456,6 +468,180 @@ static void test_ipv6_extensions(struct mimic_bpf* skel, int whitelist_fd, size_
   assert(memcmp(&input, &wire, input_len) == 0);
 }
 
+static void test_keepalive_acks(struct mimic_bpf* skel, const struct conn_tuple* key) {
+  int fd = bpf_map__fd(skel->maps.mimic_conns);
+  int ingress = bpf_program__fd(skel->progs.ingress_handler);
+  struct tcp_packet pkt = incoming_tcp(key);
+  LIBBPF_OPTS(bpf_test_run_opts, opts, .data_in = &pkt,
+              .data_size_in = offsetof(struct tcp_packet, data));
+
+  // The sender has crossed zero. Only a reply acknowledging newly sent
+  // bytes should extend the stale deadline, even after a normal window update.
+  struct connection sender = conn_init(&DEFAULT_SETTINGS, 0);
+  sender.state = CONN_ESTABLISHED;
+  sender.seq = 16;
+  sender.peer_ack_seq = 0xfffffff0;
+  sender.ack_seq = 100;
+  const struct {
+    __u32 ack, expected;
+    bool keepalive, refresh;
+  } acks[] = {
+    {0xfffffff0, 0xfffffff0, true, false},  // Idle peer.
+    {0, 0, true, true},                     // Wraparound.
+    {0xffffffff, 0, true, false},           // Reordered reply.
+    {8, 8, false, true},                    // Ordinary window update.
+    {8, 8, true, false},                    // Already acknowledged.
+    {17, 8, true, false},                   // Beyond the last byte sent.
+    {16, 16, true, true},                   // All outstanding bytes acknowledged.
+  };
+  pkt.tcp.ack = 1;
+  for (size_t i = 0; i < sizeof_array(acks); i++) {
+    sender.keepalive_sent = acks[i].keepalive;
+    sender.stale_tstamp = 0;
+    pkt.tcp.ack_seq = htonl(acks[i].ack);
+    sender = run_packet(fd, key, &sender, ingress, &opts);
+    assert(opts.retval == XDP_DROP);
+    assert(sender.state == CONN_ESTABLISHED && !sender.keepalive_sent);
+    assert(sender.peer_ack_seq == acks[i].expected);
+    assert((sender.stale_tstamp != 0) == acks[i].refresh);
+  }
+  puts("BPF keepalive ACK progress tests passed");
+
+  // PSH distinguishes an empty UDP datagram from the pending keepalive reply.
+  struct udp_packet empty;
+  sender.keepalive_sent = true;
+  sender.window = DEFAULT_WINDOW;
+  pkt.tcp.psh = 1;
+  LIBBPF_OPTS(bpf_test_run_opts, rx, .data_in = &pkt, .data_size_in = opts.data_size_in,
+              .data_out = &empty, .data_size_out = sizeof(empty));
+  sender = run_packet(fd, key, &sender, ingress, &rx);
+  assert(rx.retval == XDP_PASS);
+  assert(rx.data_size_out == offsetof(struct udp_packet, data) && empty.ip.protocol == IPPROTO_UDP);
+  assert(ntohs(empty.udp.len) == sizeof(empty.udp));
+  assert(sender.keepalive_sent);
+
+  pkt.tcp.psh = 0;
+  assert(bpf_prog_test_run_opts(ingress, &opts) == 0 && opts.retval == XDP_DROP);
+  assert(bpf_map_lookup_elem_flags(fd, key, &sender, BPF_F_LOCK) == 0);
+  assert(!sender.keepalive_sent);
+  puts("BPF empty UDP during keepalive test passed");
+}
+
+static void test_reordered_segments(struct mimic_bpf* skel, const struct conn_tuple* key,
+                                    struct ring_buffer* rb) {
+  int fd = bpf_map__fd(skel->maps.mimic_conns);
+  int ingress = bpf_program__fd(skel->progs.ingress_handler);
+  struct tcp_packet pkt = incoming_tcp(key);
+  pkt.tcp.ack = 1;
+  memcpy(pkt.data, "abcd", 4);
+  struct udp_packet out;
+  struct connection peer = conn_init(&DEFAULT_SETTINGS, 0);
+  peer.state = CONN_ESTABLISHED;
+  peer.seq = 50;
+  peer.ack_seq = 16;
+  peer.window = DEFAULT_WINDOW;
+
+  // Behind ack_seq, PSH distinguishes short datagrams from probes.
+  const struct {
+    __u32 seq;
+    __u16 len;
+    bool psh;
+    __u32 action;
+  } cases[] = {
+    {15, 0, false, XDP_DROP},          // Ordinary keepalive.
+    {0xfffffff0, 0, false, XDP_DROP},  // Overtaken keepalive across wraparound.
+    {15, 1, false, XDP_DROP},          // Retransmitted critical window probe.
+    {15, 0, true, XDP_PASS},           // Empty datagram.
+    {15, 1, true, XDP_PASS},           // One-byte datagram.
+    {0xfffffff8, 4, false, XDP_PASS},  // Reordered data across wraparound.
+  };
+  for (size_t i = 0; i < sizeof_array(cases); i++) {
+    pkt.ip.tot_len = htons(sizeof(pkt.ip) + sizeof(pkt.tcp) + cases[i].len);
+    pkt.tcp.seq = htonl(cases[i].seq);
+    pkt.tcp.psh = cases[i].psh;
+    LIBBPF_OPTS(bpf_test_run_opts, opts, .data_in = &pkt,
+                .data_size_in = offsetof(struct tcp_packet, data) + cases[i].len, .data_out = &out,
+                .data_size_out = sizeof(out));
+    control_packets = 0;
+    struct connection got = run_packet(fd, key, &peer, ingress, &opts);
+    assert(opts.retval == cases[i].action);
+    assert(got.ack_seq == peer.ack_seq);
+    if (cases[i].action == XDP_DROP) {
+      assert(got.stale_tstamp == 0);
+      assert(ring_buffer__consume(rb) == 1 && control_packets == 1);
+      assert(last_control.flags == TCP_FLAG_ACK && last_control.seq == peer.seq &&
+             last_control.ack_seq == peer.ack_seq);
+    } else {
+      assert(opts.data_size_out == offsetof(struct udp_packet, data) + cases[i].len);
+      assert(out.ip.protocol == IPPROTO_UDP &&
+             ntohs(out.udp.len) == sizeof(out.udp) + cases[i].len);
+      assert(ring_buffer__consume(rb) == 0 && control_packets == 0);
+    }
+  }
+}
+
+static void test_handshake_retries(struct mimic_bpf* skel, const struct conn_tuple* key,
+                                   struct ring_buffer* rb) {
+  int fd = bpf_map__fd(skel->maps.mimic_conns);
+  int ingress = bpf_program__fd(skel->progs.ingress_handler);
+  int update_fd = bpf_program__fd(skel->progs.update_conn);
+  struct tcp_packet pkt = incoming_tcp(key);
+  LIBBPF_OPTS(bpf_test_run_opts, opts, .data_in = &pkt,
+              .data_size_in = offsetof(struct tcp_packet, data));
+
+  // A retransmitted SYN refreshes the deadline and reuses the original SYN-ACK,
+  // even when the first SYN-ACK consumed sequence 0xffffffff.
+  struct connection prior = conn_init(&DEFAULT_SETTINGS, 1), refreshed;
+  prior.state = CONN_SYN_RECV;
+  prior.seq = 0;
+  prior.ack_seq = 101;
+  pkt.tcp.syn = 1;
+  assert(bpf_map_update_elem(fd, key, &prior, BPF_ANY) == 0);
+  assert(bpf_prog_test_run_opts(ingress, &opts) == 0);
+  assert(update_conn(update_fd, key, &prior, CONN_TIMEOUT, 2) == 0);
+  assert(bpf_map_lookup_elem_flags(fd, key, &refreshed, BPF_F_LOCK) == 0);
+  assert(refreshed.state == CONN_SYN_RECV && refreshed.retry_tstamp != prior.retry_tstamp);
+  assert(refreshed.seq == prior.seq && refreshed.ack_seq == prior.ack_seq);
+  assert(ring_buffer__consume(rb) == 1);
+  assert(last_control.flags == (TCP_FLAG_SYN | TCP_FLAG_ACK));
+  assert(last_control.seq == 0xffffffff && last_control.ack_seq == 101);
+
+  // The first SYN-ACK releases the queue. A late copy must only repeat the ACK,
+  // even after data has moved both sequence numbers past the handshake.
+  prior = conn_init(&DEFAULT_SETTINGS, 1);
+  prior.state = CONN_SYN_SENT;
+  prior.initiator = true;
+  prior.seq = 200;
+  prior.pktbuf = TEST_PKTBUF;
+  pkt.tcp.ack = 1;
+  pkt.tcp.ack_seq = htonl(prior.seq);
+  unsigned int before = releases;
+  prior = run_packet(fd, key, &prior, ingress, &opts);
+  assert(opts.retval == XDP_DROP);
+  assert(ring_buffer__consume(rb) == 2);
+  assert(releases == before + 1 && release_type == RB_ITEM_CONSUME_PKTBUF);
+  assert(prior.state == CONN_ESTABLISHED && !prior.pktbuf);
+  prior.seq += 50;
+  prior.ack_seq += 10;
+  prior.peer_ack_seq = prior.seq;
+  prior.stale_tstamp = 1;
+  refreshed = run_packet(fd, key, &prior, ingress, &opts);
+  assert(opts.retval == XDP_DROP);
+  assert(refreshed.state == CONN_ESTABLISHED && refreshed.stale_tstamp == prior.stale_tstamp);
+  assert(refreshed.seq == prior.seq && refreshed.ack_seq == prior.ack_seq);
+  assert(refreshed.peer_ack_seq == prior.peer_ack_seq);
+  assert(ring_buffer__consume(rb) == 1 && releases == before + 1);
+  assert(last_control.flags == TCP_FLAG_ACK);
+  assert(last_control.seq == prior.seq && last_control.ack_seq == prior.ack_seq);
+
+  // A SYN-ACK for a different handshake still follows the invalid-state path.
+  pkt.tcp.ack_seq = htonl(201);
+  assert(bpf_prog_test_run_opts(ingress, &opts) == 0 && opts.retval == XDP_DROP);
+  assert(ring_buffer__consume(rb) == 1 && last_control.flags == TCP_FLAG_RST);
+  assert(bpf_map_lookup_elem_flags(fd, key, &refreshed, BPF_F_LOCK) == 0);
+  assert(refreshed.state == CONN_IDLE);
+}
+
 int main(void) {
   // An invalid CO-RE target makes NO_CORE tests fail if relocations remain.
   const char* btf_path = getenv("MIMIC_TEST_BTF");
@@ -476,29 +662,12 @@ int main(void) {
     ring_buffer__new(bpf_map__fd(skel->maps.mimic_rb), handle_event, NULL, NULL);
   assert(rb);
 
-  struct {
-    struct ethhdr eth;
-    struct iphdr ip;
-    struct tcphdr tcp;
-    __u8 options[40];
-  } __attribute__((packed)) pkt = {
-    .eth.h_proto = htons(ETH_P_IP),
-    .ip = {.ihl = 5,
-           .version = 4,
-           .tot_len = htons(40),
-           .protocol = IPPROTO_TCP,
-           .saddr = inet_addr("192.0.2.2"),
-           .daddr = inet_addr("192.0.2.1")},
-    .tcp = {.source = htons(12002),
-            .dest = htons(12001),
-            .doff = 5,
-            .seq = htonl(100),
-            .ack_seq = htonl(200)},
-  };
-  struct conn_tuple key = {.local = ipv4_mapped(pkt.ip.daddr),
-                           .remote = ipv4_mapped(pkt.ip.saddr),
+  struct conn_tuple key = {.local = ipv4_mapped(inet_addr("192.0.2.1")),
+                           .remote = ipv4_mapped(inet_addr("192.0.2.2")),
                            .local_port = 12001,
                            .remote_port = 12002};
+  struct tcp_packet pkt = incoming_tcp(&key);
+  pkt.tcp.ack_seq = htonl(200);
   struct filter f = {.origin = O_LOCAL, .ip = key.local, .port = key.local_port};
   struct filter_info info = {.settings = DEFAULT_SETTINGS};
   int conns_fd = bpf_map__fd(skel->maps.mimic_conns);
@@ -525,7 +694,7 @@ int main(void) {
   puts("BPF IPv6 extension header and padding tests passed");
   close(whitelist_fd);
   LIBBPF_OPTS(bpf_test_run_opts, opts, .data_in = &pkt,
-              .data_size_in = offsetof(typeof(pkt), options));
+              .data_size_in = offsetof(struct tcp_packet, data));
   const struct {
     enum conn_state before, after;
     __be32 flags;
@@ -577,146 +746,8 @@ int main(void) {
   }
   puts("BPF packet buffer ownership tests passed");
 
-  // The sender has crossed zero. Only a reply acknowledging newly sent
-  // bytes should extend the stale deadline, even after a normal window update.
-  struct connection sender = conn_init(&DEFAULT_SETTINGS, 0);
-  sender.state = CONN_ESTABLISHED;
-  sender.seq = 16;
-  sender.peer_ack_seq = 0xfffffff0;
-  sender.ack_seq = 100;
-  const struct {
-    __u32 ack, expected;
-    bool keepalive, refresh;
-  } acks[] = {
-    {0xfffffff0, 0xfffffff0, true, false},  // Idle peer.
-    {0, 0, true, true},                     // Wraparound.
-    {0xffffffff, 0, true, false},           // Reordered reply.
-    {8, 8, false, true},                    // Ordinary window update.
-    {8, 8, true, false},                    // Already acknowledged.
-    {17, 8, true, false},                   // Beyond the last byte sent.
-    {16, 16, true, true},                   // All outstanding bytes acknowledged.
-  };
-  pkt.tcp.ack = 1;
-  for (size_t i = 0; i < sizeof_array(acks); i++) {
-    sender.keepalive_sent = acks[i].keepalive;
-    sender.stale_tstamp = 0;
-    pkt.tcp.ack_seq = htonl(acks[i].ack);
-    assert(bpf_map_update_elem(conns_fd, &key, &sender, BPF_ANY) == 0);
-    assert(bpf_prog_test_run_opts(prog_fd, &opts) == 0 && opts.retval == XDP_DROP);
-    assert(bpf_map_lookup_elem_flags(conns_fd, &key, &sender, BPF_F_LOCK) == 0);
-    assert(sender.state == CONN_ESTABLISHED && !sender.keepalive_sent);
-    assert(sender.peer_ack_seq == acks[i].expected);
-    assert((sender.stale_tstamp != 0) == acks[i].refresh);
-  }
-  puts("BPF keepalive ACK progress tests passed");
-
-  // PSH distinguishes an empty UDP datagram from the pending keepalive reply.
-  struct {
-    struct ethhdr eth;
-    struct iphdr ip;
-    struct udphdr udp;
-  } __attribute__((packed)) empty;
-  sender.keepalive_sent = true;
-  sender.window = DEFAULT_WINDOW;
-  assert(bpf_map_update_elem(conns_fd, &key, &sender, BPF_ANY) == 0);
-  pkt.tcp.psh = 1;
-  LIBBPF_OPTS(bpf_test_run_opts, rx, .data_in = &pkt, .data_size_in = opts.data_size_in,
-              .data_out = &empty, .data_size_out = sizeof(empty));
-  assert(bpf_prog_test_run_opts(prog_fd, &rx) == 0 && rx.retval == XDP_PASS);
-  assert(rx.data_size_out == sizeof(empty) && empty.ip.protocol == IPPROTO_UDP);
-  assert(ntohs(empty.udp.len) == sizeof(empty.udp));
-  assert(bpf_map_lookup_elem_flags(conns_fd, &key, &sender, BPF_F_LOCK) == 0);
-  assert(sender.keepalive_sent);
-
-  pkt.tcp.psh = 0;
-  assert(bpf_prog_test_run_opts(prog_fd, &opts) == 0 && opts.retval == XDP_DROP);
-  assert(bpf_map_lookup_elem_flags(conns_fd, &key, &sender, BPF_F_LOCK) == 0);
-  assert(!sender.keepalive_sent);
-  puts("BPF empty UDP during keepalive test passed");
-
-  // Keepalives behind ack_seq (including after concurrent data overtakes them
-  // across wraparound) elicit an ACK without extending stale_tstamp, while
-  // reordered data must neither regress ack_seq nor be mistaken for keepalives.
-  struct connection peer = conn_init(&DEFAULT_SETTINGS, 0);
-  peer.state = CONN_ESTABLISHED;
-  peer.seq = 50;
-  peer.ack_seq = 16;
-  peer.window = DEFAULT_WINDOW;
-  struct {
-    struct ethhdr eth;
-    struct iphdr ip;
-    struct tcphdr tcp;
-    __u8 data[4];
-  } __attribute__((packed)) seg = {
-    .eth.h_proto = htons(ETH_P_IP),
-    .ip = {.ihl = 5,
-           .version = 4,
-           .protocol = IPPROTO_TCP,
-           .saddr = pkt.ip.saddr,
-           .daddr = pkt.ip.daddr},
-    .tcp = {.source = pkt.tcp.source, .dest = pkt.tcp.dest, .doff = 5, .ack = 1},
-    .data = {'a', 'b', 'c', 'd'},
-  };
-  struct {
-    struct ethhdr eth;
-    struct iphdr ip;
-    struct udphdr udp;
-    __u8 data[4];
-  } __attribute__((packed)) udp_out;
-
-  // Overtaken keepalive across wraparound and repeated critical window probe.
-  const struct {
-    __u32 seq;
-    __u16 len;
-  } probes[] = {
-    {15, 0},          // Ordinary keepalive (ack_seq - 1).
-    {0xfffffff0, 0},  // Keepalive overtaken by newer data across wraparound.
-    {15, 1},          // Retransmitted critical window probe.
-  };
-  for (size_t i = 0; i < sizeof_array(probes); i++) {
-    peer.stale_tstamp = 0;
-    seg.ip.tot_len = htons(sizeof(seg.ip) + sizeof(seg.tcp) + probes[i].len);
-    seg.tcp.seq = htonl(probes[i].seq);
-    seg.tcp.psh = 0;
-    assert(bpf_map_update_elem(conns_fd, &key, &peer, BPF_ANY) == 0);
-    LIBBPF_OPTS(bpf_test_run_opts, ka, .data_in = &seg,
-                .data_size_in = offsetof(typeof(seg), data) + probes[i].len);
-    control_packets = 0;
-    assert(bpf_prog_test_run_opts(prog_fd, &ka) == 0 && ka.retval == XDP_DROP);
-    assert(ring_buffer__consume(rb) == 1 && control_packets == 1);
-    assert(last_control.flags == TCP_FLAG_ACK && last_control.seq == peer.seq &&
-           last_control.ack_seq == peer.ack_seq);
-    assert(bpf_map_lookup_elem_flags(conns_fd, &key, &peer, BPF_F_LOCK) == 0);
-    assert(peer.ack_seq == 16 && peer.stale_tstamp == 0);
-  }
-
-  // Reordered 0-byte, 1-byte, and multi-byte UDP datagrams behind ack_seq must
-  // still be restored as UDP and leave ack_seq at the highest byte seen.
-  const struct {
-    __u32 seq;
-    __u16 len;
-    bool psh;
-  } reordered[] = {
-    {15, 0, true},
-    {15, 1, true},
-    {0xfffffff8, 4, false},
-  };
-  for (size_t i = 0; i < sizeof_array(reordered); i++) {
-    seg.ip.tot_len = htons(sizeof(seg.ip) + sizeof(seg.tcp) + reordered[i].len);
-    seg.tcp.seq = htonl(reordered[i].seq);
-    seg.tcp.psh = reordered[i].psh;
-    assert(bpf_map_update_elem(conns_fd, &key, &peer, BPF_ANY) == 0);
-    LIBBPF_OPTS(bpf_test_run_opts, ro, .data_in = &seg,
-                .data_size_in = offsetof(typeof(seg), data) + reordered[i].len,
-                .data_out = &udp_out, .data_size_out = sizeof(udp_out));
-    control_packets = 0;
-    assert(bpf_prog_test_run_opts(prog_fd, &ro) == 0 && ro.retval == XDP_PASS);
-    assert(udp_out.ip.protocol == IPPROTO_UDP &&
-           ntohs(udp_out.udp.len) == sizeof(udp_out.udp) + reordered[i].len);
-    assert(ring_buffer__consume(rb) == 0 && control_packets == 0);
-    assert(bpf_map_lookup_elem_flags(conns_fd, &key, &peer, BPF_F_LOCK) == 0);
-    assert(peer.ack_seq == 16);
-  }
+  test_keepalive_acks(skel, &key);
+  test_reordered_segments(skel, &key, rb);
   puts("BPF overtaken keepalive and reordered data tests passed");
 
   // Hold the timer's snapshot across the actual XDP program invocation.
@@ -744,68 +775,14 @@ int main(void) {
   }
   puts("BPF handshake timeout ownership tests passed");
 
-  // A retransmitted SYN refreshes the deadline and reuses the original SYN-ACK,
-  // even when the first SYN-ACK consumed sequence 0xffffffff.
-  struct connection prior = conn_init(&DEFAULT_SETTINGS, 1), refreshed;
-  prior.state = CONN_SYN_RECV;
-  prior.seq = 0;
-  prior.ack_seq = 101;
-  pkt.tcp.syn = 1;
-  pkt.tcp.ack = 0;
-  pkt.tcp.seq = htonl(100);
-  assert(bpf_map_update_elem(conns_fd, &key, &prior, BPF_ANY) == 0);
-  assert(bpf_prog_test_run_opts(prog_fd, &opts) == 0);
-  assert(update_conn(update_fd, &key, &prior, CONN_TIMEOUT, 2) == 0);
-  assert(bpf_map_lookup_elem_flags(conns_fd, &key, &refreshed, BPF_F_LOCK) == 0);
-  assert(refreshed.state == CONN_SYN_RECV && refreshed.retry_tstamp != prior.retry_tstamp);
-  assert(refreshed.seq == prior.seq && refreshed.ack_seq == prior.ack_seq);
-  assert(ring_buffer__consume(rb) == 1);
-  assert(last_control.flags == (TCP_FLAG_SYN | TCP_FLAG_ACK));
-  assert(last_control.seq == 0xffffffff && last_control.ack_seq == 101);
-
-  // The first SYN-ACK releases the queue. A late copy must only repeat the ACK,
-  // even after data has moved both sequence numbers past the handshake.
-  prior = conn_init(&DEFAULT_SETTINGS, 1);
-  prior.state = CONN_SYN_SENT;
-  prior.initiator = true;
-  prior.seq = 200;
-  prior.pktbuf = TEST_PKTBUF;
-  pkt.tcp.ack = 1;
-  pkt.tcp.ack_seq = htonl(prior.seq);
-  unsigned int before = releases;
-  assert(bpf_map_update_elem(conns_fd, &key, &prior, BPF_ANY) == 0);
-  assert(bpf_prog_test_run_opts(prog_fd, &opts) == 0 && opts.retval == XDP_DROP);
-  assert(ring_buffer__consume(rb) == 2);
-  assert(releases == before + 1 && release_type == RB_ITEM_CONSUME_PKTBUF);
-  assert(bpf_map_lookup_elem_flags(conns_fd, &key, &prior, BPF_F_LOCK) == 0);
-  assert(prior.state == CONN_ESTABLISHED && !prior.pktbuf);
-  prior.seq += 50;
-  prior.ack_seq += 10;
-  prior.peer_ack_seq = prior.seq;
-  prior.stale_tstamp = 1;
-  assert(bpf_map_update_elem(conns_fd, &key, &prior, BPF_ANY) == 0);
-  assert(bpf_prog_test_run_opts(prog_fd, &opts) == 0 && opts.retval == XDP_DROP);
-  assert(bpf_map_lookup_elem_flags(conns_fd, &key, &refreshed, BPF_F_LOCK) == 0);
-  assert(refreshed.state == CONN_ESTABLISHED && refreshed.stale_tstamp == prior.stale_tstamp);
-  assert(refreshed.seq == prior.seq && refreshed.ack_seq == prior.ack_seq);
-  assert(refreshed.peer_ack_seq == prior.peer_ack_seq);
-  assert(ring_buffer__consume(rb) == 1 && releases == before + 1);
-  assert(last_control.flags == TCP_FLAG_ACK);
-  assert(last_control.seq == prior.seq && last_control.ack_seq == prior.ack_seq);
-
-  // A SYN-ACK for a different handshake still follows the invalid-state path.
-  pkt.tcp.ack_seq = htonl(201);
-  assert(bpf_prog_test_run_opts(prog_fd, &opts) == 0 && opts.retval == XDP_DROP);
-  assert(ring_buffer__consume(rb) == 1 && last_control.flags == TCP_FLAG_RST);
-  assert(bpf_map_lookup_elem_flags(conns_fd, &key, &refreshed, BPF_F_LOCK) == 0);
-  assert(refreshed.state == CONN_IDLE);
-  pkt.tcp.ack = 0;
-  pkt.tcp.ack_seq = 0;
+  test_handshake_retries(skel, &key, rb);
   puts("BPF handshake retransmission tests passed");
 
   // A new SYN wins against a pending idle removal, but cannot revive an
   // entry that was already claimed for deletion.
-  prior = conn_init(&DEFAULT_SETTINGS, 1);
+  struct connection prior = conn_init(&DEFAULT_SETTINGS, 1), refreshed;
+  pkt = incoming_tcp(&key);
+  pkt.tcp.syn = 1;
   assert(bpf_map_update_elem(conns_fd, &key, &prior, BPF_ANY) == 0);
   assert(bpf_prog_test_run_opts(prog_fd, &opts) == 0);
   assert(update_conn(update_fd, &key, &prior, CONN_RETIRE, 2) == 0);
@@ -859,8 +836,8 @@ int main(void) {
     tcp.doff = 5 + options[c].len / 4;
     pkt.tcp = tcp;
     pkt.ip.tot_len = htons(40 + options[c].len);
-    memcpy(pkt.options, options[c].bytes, sizeof(pkt.options));
-    opts.data_size_in = offsetof(typeof(pkt), options) + options[c].len;
+    memcpy(pkt.data, options[c].bytes, sizeof(pkt.data));
+    opts.data_size_in = offsetof(struct tcp_packet, data) + options[c].len;
     opts.data_size_out = 0;
     assert(bpf_prog_test_run_opts(prog_fd, &opts) == 0);
     assert(opts.retval == XDP_DROP);
@@ -881,7 +858,7 @@ int main(void) {
   close(whitelist_fd);
   pkt.ip.tot_len = htons(40);
   pkt.tcp.doff = 5;
-  opts.data_size_in = offsetof(typeof(pkt), options);
+  opts.data_size_in = offsetof(struct tcp_packet, data);
   for (int idle = 0; idle <= 1; idle++) {
     struct connection conn = conn_init(&DEFAULT_SETTINGS, 0);
     conn.state = idle ? CONN_IDLE : CONN_SYN_SENT;

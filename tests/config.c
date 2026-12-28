@@ -13,6 +13,12 @@ static void replace_file(const char* path, const char* contents) {
   assert(file && fputs(contents, file) >= 0 && fclose(file) == 0);
 }
 
+static void assert_lock_reclaimed(const char* path) {
+  int fd = acquire_lock_file(path);
+  assert(fd >= 0 && lseek(fd, 0, SEEK_END) == 0);
+  close(fd);
+}
+
 static void test_lock_file(const char* path) {
   // Exit during startup, before any metadata is available to identify the owner.
   pid_t pid = fork();
@@ -33,9 +39,7 @@ static void test_lock_file(const char* path) {
   close(fd);
 
   // A partial write must also be recoverable.
-  fd = acquire_lock_file(path);
-  assert(fd >= 0 && lseek(fd, 0, SEEK_END) == 0);
-  close(fd);
+  assert_lock_reclaimed(path);
 
   // Earlier versions write their PID without holding flock.
   char metadata[128];
@@ -52,17 +56,13 @@ static void test_lock_file(const char* path) {
   // 0.8.0+ always takes flock, so an unlocked file is stale even if its PID was reused.
   snprintf(metadata, sizeof(metadata), "version=0.8.0\npid=%d\nlink_type=eth\n", getpid());
   replace_file(path, metadata);
-  fd = acquire_lock_file(path);
-  assert(fd >= 0 && lseek(fd, 0, SEEK_END) == 0);
-  close(fd);
+  assert_lock_reclaimed(path);
 
   // The child has been reaped, so its PID no longer owns the file.
   snprintf(metadata, sizeof(metadata), "version=0.7.2\npid=%d\nlink_type=eth\n", pid);
   replace_file(path, metadata);
-  fd = acquire_lock_file(path);
-  assert(fd >= 0 && lseek(fd, 0, SEEK_END) == 0);
+  assert_lock_reclaimed(path);
   assert(unlink(path) == 0);
-  close(fd);
 }
 
 int main(int argc, char** argv) {
