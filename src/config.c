@@ -30,19 +30,12 @@ static inline bool is_whitespace(char c) {
   }
 }
 
-static inline char* _trim_back(char* str, size_t len) {
-  if (len == 0) return str;
-  if (is_whitespace(str[len - 1])) {
-    str[len - 1] = '\0';
-    return _trim_back(str, len - 1);
-  }
-  return str;
-}
-
 static char* trim(char* str) {
   if (!str) return NULL;
-  if (is_whitespace(str[0])) return trim(str + 1);
-  return _trim_back(str, strlen(str));
+  while (is_whitespace(*str)) str++;
+  size_t len = strlen(str);
+  while (len > 0 && is_whitespace(str[len - 1])) str[--len] = '\0';
+  return str;
 }
 
 static int parse_kv(char* kv, char** k, char** v) {
@@ -84,9 +77,11 @@ static int parse_host_port(char* str, char** host, __u16* port) {
 static int parse_int(const char* str, int* dest, int min, int max) {
   if (min > max) return -EINVAL;
   char* endptr;
+  errno = 0;
   long parsed = strtol(str, &endptr, 10);
   if (*str == '\0' || *endptr != '\0') ret(-EINVAL, _("invalid integer: '%s'"), str);
-  if (parsed < min || parsed > max) ret(-E2BIG, _("integer out of range: '%ld'"), parsed);
+  if (errno == ERANGE || parsed < min || parsed > max)
+    ret(-E2BIG, _("integer out of range: '%s'"), str);
   *dest = parsed;
   return 0;
 }
@@ -102,7 +97,7 @@ static inline int parse_int_non_neg(const char* str, int min, int max) {
   return parsed;
 }
 
-static size_t parse_int_seq(char* str, int* nums, size_t len) {
+static ssize_t parse_int_seq(char* str, int* nums, size_t len) {
   size_t str_len = strlen(str);
   char* head = str;
   size_t nums_idx = 0;
@@ -117,7 +112,7 @@ static size_t parse_int_seq(char* str, int* nums, size_t len) {
     }
   }
   if (nums_idx != len)
-    ret(-EINVAL, _("expected %d integers, got only %d: '%s'"), len, nums_idx, str);
+    ret(-EINVAL, _("expected %zu integers, got only %zu: '%s'"), len, nums_idx, str);
   return nums_idx;
 }
 
@@ -269,9 +264,10 @@ static int parse_config_file(FILE* file, struct run_args* args) {
 
   errno = 0;
   while ((read = getline(&line, &len, file)) != -1) {
-    if (line[0] == '\n' || line[0] == '#') continue;
+    char* trimmed = trim(line);
+    if (*trimmed == '\0' || *trimmed == '#') continue;
     char *k, *v, *endptr = NULL;
-    try(parse_kv(line, &k, &v));
+    try(parse_kv(trimmed, &k, &v));
 
     if (strcmp(k, "log.verbosity") == 0) {
       long parsed = strtol(v, &endptr, 10);
@@ -402,9 +398,10 @@ int parse_lock_file(FILE* file, struct lock_content* c) {
   errno = 0;
 
   while ((read = getline(&line, &len, file)) != -1) {
-    if (line[0] == '\n' || line[0] == '#') continue;
+    char* trimmed = trim(line);
+    if (*trimmed == '\0' || *trimmed == '#') continue;
     char *k, *v;
-    try(parse_kv(line, &k, &v));
+    try(parse_kv(trimmed, &k, &v));
 
     if (strcmp(k, "version") == 0) {
       if (strcmp(v, argp_program_version) != 0)
@@ -428,17 +425,21 @@ int parse_lock_file(FILE* file, struct lock_content* c) {
     else if (!try(parse_setting(k, v, &c->settings)))
       ret(-EINVAL, _("unknown key '%s'"), k);
   }
+  if (!feof(file) || ferror(file)) {
+    int err = errno ?: EIO;
+    ret(-err, _("failed to read line: %s"), strerror(err));
+  }
   if (!version_checked) log_warn(_("no version found in lock file"));
   return 0;
 }
 
 int write_lock_file(int fd, const struct lock_content* c) {
-  try(dprintf(fd, "version=%s\n", argp_program_version));
-  try(dprintf(fd, "pid=%d\n", c->pid));
-  try(dprintf(fd, "link_type=%s\n", link_type_str(c->link_type)));
-  try(dprintf(fd, "egress_id=%d\n", c->egress_id));
-  try(dprintf(fd, "ingress_id=%d\n", c->ingress_id));
-  try(dprintf(fd, "filters_id=%d\n", c->filters_id));
-  try(dprintf(fd, "conns_id=%d\n", c->conns_id));
+  try_e(dprintf(fd, "version=%s\n", argp_program_version));
+  try_e(dprintf(fd, "pid=%d\n", c->pid));
+  try_e(dprintf(fd, "link_type=%s\n", link_type_str(c->link_type)));
+  try_e(dprintf(fd, "egress_id=%d\n", c->egress_id));
+  try_e(dprintf(fd, "ingress_id=%d\n", c->ingress_id));
+  try_e(dprintf(fd, "filters_id=%d\n", c->filters_id));
+  try_e(dprintf(fd, "conns_id=%d\n", c->conns_id));
   return 0;
 }

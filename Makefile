@@ -67,7 +67,7 @@ endif
 # If host glibc is not detected, the option is automatically enabled. This
 # behaviour can be overriden.
 ifeq ($(ARGP_STANDALONE),)
-ifeq ($(filter "gnu libc" "glibc" "free software foundation",$(shell ldd --version 2>&1 | tr '[A-Z]' '[a-z]')),)
+ifneq ($(shell ldd --version 2>&1 | grep -qiE 'gnu libc|glibc|free software foundation'; echo $$?),0)
 ARGP_STANDALONE := 1
 endif
 endif

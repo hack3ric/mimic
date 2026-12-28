@@ -31,19 +31,19 @@
     typeof(y) _y = (y); \
     _x < _y ? _y : _x;  \
   })
-#define cmp(x, y)       \
-  ({                    \
-    typeof(x) _x = (x); \
-    typeof(y) _y = (y); \
-    _x > _y - _x < _y;  \
+#define cmp(x, y)          \
+  ({                       \
+    typeof(x) _x = (x);    \
+    typeof(y) _y = (y);    \
+    (_x > _y) - (_x < _y); \
   })
 
 #define sizeof_array(arr) (sizeof(arr) / sizeof(arr[0]))
-#define round_to_mul(val, mul)                                \
-  ({                                                          \
-    typeof(val) _val = (val);                                 \
-    typeof(mul) _mul = (mul);                                 \
-    (_val % _mul == 0) ? _val : (_val + (_mul - _val % mul)); \
+#define round_to_mul(val, mul)                                 \
+  ({                                                           \
+    typeof(val) _val = (val);                                  \
+    typeof(mul) _mul = (mul);                                  \
+    (_val % _mul == 0) ? _val : (_val + (_mul - _val % _mul)); \
   })
 
 #define swap(x, y)   \

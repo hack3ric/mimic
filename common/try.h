@@ -122,14 +122,14 @@ static __always_inline void* xdp_data_end(const struct xdp_md* ctx) {
 #ifndef MIMIC_BPF
 
 // Same as `try`, but returns -errno
-#define try_e(expr, ...)          \
-  ({                              \
-    long _ret = (expr);           \
-    if (unlikely(_ret < 0)) {     \
-      _ret = -errno;              \
-      ret(-errno, ##__VA_ARGS__); \
-    }                             \
-    _ret;                         \
+#define try_e(expr, ...)        \
+  ({                            \
+    long _ret = (expr);         \
+    if (unlikely(_ret < 0)) {   \
+      _ret = -errno;            \
+      ret(_ret, ##__VA_ARGS__); \
+    }                           \
+    _ret;                       \
   })
 
 // `try_e` but `cleanup`.
@@ -146,6 +146,7 @@ static __always_inline void* xdp_data_end(const struct xdp_md* ctx) {
 // Similar to `try_e`, but for function that returns a pointer.
 #define try_p(expr, ...)                 \
   ({                                     \
+    errno = 0;                           \
     void* _ptr = (expr);                 \
     if (unlikely(!_ptr && errno != 0)) { \
       long _ret = -errno;                \
@@ -157,8 +158,9 @@ static __always_inline void* xdp_data_end(const struct xdp_md* ctx) {
 // Similar to `try2_e`, but for function that returns a pointer.
 #define try2_p(expr, ...)                \
   ({                                     \
+    errno = 0;                           \
     void* _ptr = (expr);                 \
-    if (unlikely(!_ptr) && errno != 0) { \
+    if (unlikely(!_ptr && errno != 0)) { \
       long _ret = -errno;                \
       cleanup(_ret, ##__VA_ARGS__);      \
     }                                    \

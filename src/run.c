@@ -372,7 +372,7 @@ static int handle_rb_event(void* data_ctx, void* data, size_t data_sz) {
       break;
     default:
       name = N_("handling unknown ring buffer item");
-      log_error(_("unknown ring buffer item type %d, size %d"), item->type, data_sz);
+      log_error(_("unknown ring buffer item type %d, size %zu"), item->type, data_sz);
       break;
   }
   if (ret < 0) log_error(_("error %s: %s"), gettext(name), strerror(-ret));

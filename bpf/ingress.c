@@ -237,7 +237,7 @@ int ingress_handler(struct xdp_md* xdp) {
       if (tcp->rst) {
         log_destroy(&conn_key, DESTROY_RECV_RST, cooldown);
       } else {
-        send_ctrl_packet(&conn_key, TCP_FLAG_RST, htonl(tcp->ack_seq), 0, 0);
+        send_ctrl_packet(&conn_key, TCP_FLAG_RST, ntohl(tcp->ack_seq), 0, 0);
         log_destroy(&conn_key, DESTROY_RECV_FIN, cooldown);
       }
     }
@@ -246,7 +246,7 @@ int ingress_handler(struct xdp_md* xdp) {
 
   if (unlikely(!conn)) {
     if (!tcp->syn || tcp->ack) {
-      send_ctrl_packet(&conn_key, TCP_FLAG_RST, htonl(tcp->ack_seq), 0, 0);
+      send_ctrl_packet(&conn_key, TCP_FLAG_RST, ntohl(tcp->ack_seq), 0, 0);
       return XDP_DROP;
     }
     struct connection conn_value = conn_init(settings, tstamp);

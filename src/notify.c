@@ -28,12 +28,12 @@ static int notify_systemd(const char* msg) {
   memcpy(addr.sun_path, socket_path, path_len + 1);
   if (socket_path[0] == '@') addr.sun_path[0] = 0;
 
-  int sk raii(closep) = try(socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0));
+  int sk raii(closep) = try_e(socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0));
 
   socklen_t sock_len = offsetof(struct sockaddr_un, sun_path) + path_len;
-  try(connect(sk, (struct sockaddr*)&addr, sock_len));
+  try_e(connect(sk, (struct sockaddr*)&addr, sock_len));
 
-  ssize_t written = try(write(sk, msg, message_length));
+  ssize_t written = try_e(write(sk, msg, message_length));
   if (written != (ssize_t)message_length) return -EPROTO;
 
   return 1;

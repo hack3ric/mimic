@@ -24,11 +24,10 @@ int main(int argc, char** argv) {
 }
 
 void get_lock_file_name(char* dest, size_t dest_len, int ifindex) {
-  int ret;
   struct stat st;
   ino_t netns;
-  if ((ret = stat("/proc/self/ns/net", &st)) < 0) {
-    log_debug("fail to get current netns: %s", strerror(-ret));
+  if (stat("/proc/self/ns/net", &st) < 0) {
+    log_debug("fail to get current netns: %s", strerror(errno));
     netns = 0;
   } else {
     netns = st.st_ino;

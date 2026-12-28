@@ -115,8 +115,8 @@ static inline void log_tcp(bool recv, struct conn_tuple* conn, struct tcphdr* tc
     .conn = *conn,
     .len = len,
     .flags = ntohl(tcp_flag_word(tcp)) >> 16,
-    .seq = htonl(tcp->seq),
-    .ack_seq = htonl(tcp->ack_seq),
+    .seq = ntohl(tcp->seq),
+    .ack_seq = ntohl(tcp->ack_seq),
   };
   return log_any(LOG_TRACE, recv ? LOG_PKT_RECV_TCP : LOG_PKT_SEND_TCP, &info);
 }
@@ -161,7 +161,7 @@ static __always_inline void use_pktbuf(struct rb_item* item, enum rb_item_type t
 #define _log_b_0() (__u64[0]){}, 0
 #define _log_b_1(_a) (__u64[1]){(__u64)(_a)}, sizeof(__u64)
 #define _log_b_2(_a, _b) (__u64[2]){(__u64)(_a), (__u64)(_b)}, 2 * sizeof(__u64)
-#define _log_b_3(_a, _b, _c) (__u64[2]){(__u64)(_a), (__u64)(_b), (__u64)(_c)}, 3 * sizeof(__u64)
+#define _log_b_3(_a, _b, _c) (__u64[3]){(__u64)(_a), (__u64)(_b), (__u64)(_c)}, 3 * sizeof(__u64)
 #define _log_c(...) _log_a(__VA_ARGS__, 3, 2, 1, 0)
 #define _log_d(_x, _y) _x##_y
 #define _log_e(_x, _y) _log_d(_x, _y)
@@ -173,6 +173,7 @@ static __always_inline void use_pktbuf(struct rb_item* item, enum rb_item_type t
   ({                                                                                         \
     struct rb_item* item = bpf_ringbuf_reserve(&mimic_rb, sizeof(*item), 0);                 \
     if (likely(item)) {                                                                      \
+      item->type = RB_ITEM_LOG_EVENT;                                                        \
       item->log_event.level = (_l);                                                          \
       item->log_event.type = LOG_MSG;                                                        \
       _log_f(item->log_event.info.msg, sizeof(item->log_event.info.msg), _fmt, __VA_ARGS__); \

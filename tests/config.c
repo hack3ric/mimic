@@ -87,7 +87,8 @@ int main(int argc, char** argv) {
   assert(parse_filter(filter, &base.filters, &base.wildcard_count) == 1);
 
   replace_file(path,
-               "padding=8\nlog.verbosity=trace\nkeepalive=30:::\nfilter=remote=127.0.0.1:2000\n");
+               "  # indented comment\r\n   \t \r\npadding=8\r\nlog.verbosity=trace\r\n"
+               "keepalive=30:::\r\nfilter=remote=127.0.0.1:2000\r\n");
   struct run_args first raii(run_args_destroy) = {};
   assert(load_config(&base, &first, true) == 0);
   assert(first.verbosity == LOG_TRACE && log_get_verbosity() == -1);
@@ -95,6 +96,10 @@ int main(int argc, char** argv) {
   assert(first.filters.head->next == first.filters.tail && first.filters.tail->filter.port == 2000);
   assert(first.filters.head->info.settings.padding == 8);
   assert(first.filters.head->info.settings.k.t == 30 && first.filters.head->info.settings.k.i == 5);
+
+  replace_file(path, "padding=99999999999999999999999\n");
+  struct run_args overflow raii(run_args_destroy) = {};
+  assert(load_config(&base, &overflow, false) == -E2BIG);
 
   replace_file(path, "log.verbosity=error\nfilter=local=127.0.0.1:1234\ninvalid=1\n");
   struct run_args bad raii(run_args_destroy) = {};

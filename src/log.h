@@ -8,7 +8,8 @@
 #include "common/defs.h"
 #include "common/log.h"  // IWYU pragma: export
 
-void log_conn(enum log_level level, struct conn_tuple* conn, const char* fmt, ...);
+__attribute__((format(printf, 3, 4))) void log_conn(enum log_level level, struct conn_tuple* conn,
+                                                    const char* fmt, ...);
 void log_tcp(enum log_level level, struct conn_tuple* conn, struct tcphdr* tcp, __u16 len);
 void log_destroy(enum log_level level, struct conn_tuple* conn, enum destroy_type type,
                  __u32 cooldown);

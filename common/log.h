@@ -15,7 +15,7 @@ void log_set_verbosity(int level);
 int log_get_verbosity(void);
 bool log_enabled(enum log_level level);
 int log_print_prefix(enum log_level level);
-void log_any(enum log_level level, const char* fmt, ...);
+__attribute__((format(printf, 2, 3))) void log_any(enum log_level level, const char* fmt, ...);
 
 #define log_error(fmt, ...) log_any(LOG_ERROR, fmt, ##__VA_ARGS__)
 #define log_warn(fmt, ...) log_any(LOG_WARN, fmt, ##__VA_ARGS__)
