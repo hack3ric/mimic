@@ -75,7 +75,8 @@ int parse_filter(char* filter_str, struct filter_list* list, unsigned int* wildc
 int parse_xdp_mode(const char* mode);
 void run_args_destroy(struct run_args* args);
 int load_config(const struct run_args* base, struct run_args* config, bool startup);
-int parse_lock_file(FILE* file, struct lock_content* c, bool strict);
+int acquire_lock_file(const char* path);
+int parse_lock_file(FILE* file, struct lock_content* c);
 int write_lock_file(int fd, const struct lock_content* c);
 
 struct queue {

@@ -3,7 +3,6 @@
 #include <bpf/bpf.h>
 #include <bpf/libbpf.h>
 #include <errno.h>
-#include <fcntl.h>
 #include <linux/bpf.h>
 #include <linux/if_link.h>
 #include <linux/tcp.h>
@@ -785,46 +784,6 @@ cleanup:
   return retcode;
 }
 
-static inline int _lock(const char* restrict lock_path, const char* restrict ifname, bool retry) {
-  int lock_fd = open(lock_path, O_CREAT | O_EXCL | O_WRONLY, 0644);
-  if (lock_fd >= 0) return lock_fd;
-
-  int orig_errno = errno;
-  bool check_lock = false, check_process = false;
-  struct lock_content lock_content;
-  if (errno == EEXIST) {
-    FILE* lock_file raii(fclosep) = fopen(lock_path, "r");
-    if (lock_file) {
-      if (parse_lock_file(lock_file, &lock_content, true) == 0) {
-        char proc_path[32];
-        sprintf(proc_path, "/proc/%d", lock_content.pid);
-        if (access(proc_path, F_OK) < 0) {
-          try_e(unlink(lock_path), _("failed to remove %s: %s"), lock_path, strret);
-          if (retry) return _lock(lock_path, ifname, false);
-        } else {
-          check_process = true;
-        }
-      } else {
-        check_lock = true;
-      }
-    } else {
-      check_lock = true;
-    }
-  }
-
-  log_error(_("failed to lock on %s at %s: %s"), ifname, lock_path, strerror(orig_errno));
-  if (check_lock) log_error(_("hint: check %s"), lock_path);
-  if (check_process) {
-    log_error(_("hint: is another Mimic process (PID %d) running on this interface?"),
-              lock_content.pid);
-  }
-  return -orig_errno;
-}
-
-static inline int lock(const char* restrict lock_path, const char* restrict ifname) {
-  return _lock(lock_path, ifname, true);
-}
-
 int subcmd_run(struct run_args* args) {
   int retcode;
   log_set_verbosity(args->verbosity);
@@ -863,11 +822,15 @@ int subcmd_run(struct run_args* args) {
 
   char lock_path[64];
   get_lock_file_name(lock_path, sizeof(lock_path), ifindex);
-  int lock_fd = try(lock(lock_path, args->ifname));
+  int lock_fd raii(closep) = acquire_lock_file(lock_path);
+  if (lock_fd == -EWOULDBLOCK)
+    ret(-EEXIST, _("failed to lock on %s at %s: another process holds the lock"), args->ifname,
+        lock_path);
+  try(lock_fd, _("failed to lock on %s at %s: %s"), args->ifname, lock_path, strret);
 
   libbpf_set_print(libbpf_print_fn);
   retcode = run_bpf(&config, args, lock_fd, ifindex);
-  close(lock_fd);
-  unlink(lock_path);
+  // Remove the metadata while we still own the lock.
+  if (unlink(lock_path) < 0) log_warn(_("failed to remove %s: %s"), lock_path, strerror(errno));
   return retcode;
 }

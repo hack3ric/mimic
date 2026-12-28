@@ -1,16 +1,21 @@
 #include <argp.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <linux/if_link.h>
 #include <netdb.h>
 #include <netinet/in.h>
+#include <signal.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/types.h>
+#include <unistd.h>
 
 #include "common/defs.h"
 #include "common/log.h"
@@ -344,7 +349,50 @@ int load_config(const struct run_args* base, struct run_args* config, bool start
   return 0;
 }
 
-int parse_lock_file(FILE* file, struct lock_content* c, bool strict) {
+// Releases prior to 0.8.0 write pid right after version without taking flock.
+// Read just the header so an interrupted write need not parse as a full lock file.
+static int check_lock_pid(int fd) {
+  char header[128];
+  ssize_t len = try_e(pread(fd, header, sizeof(header) - 1, 0));
+  header[len] = '\0';
+  if (strncmp(header, "version=0.", 10) != 0 || header[10] < '0' || header[10] > '7' ||
+      header[11] != '.')
+    return 0;
+  char* nl = strchr(header + 12, '\n');
+  if (!nl || strncmp(nl + 1, "pid=", 4) != 0 || nl[5] < '1' || nl[5] > '9') return 0;
+  char* end;
+  errno = 0;
+  long pid = strtol(nl + 5, &end, 10);
+  if (errno == 0 && pid <= INT_MAX && *end == '\n' && (kill(pid, 0) == 0 || errno == EPERM))
+    return -EWOULDBLOCK;
+  return 0;
+}
+
+// The kernel releases the lock even if startup stops before write_lock_file().
+int acquire_lock_file(const char* path) {
+  while (true) {
+    int fd = try_e(open(path, O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0644));
+    int retcode;
+    struct stat st;
+    try2_e(flock(fd, LOCK_EX | LOCK_NB));
+    try2_e(fstat(fd, &st));
+    // Shutdown may have unlinked this inode between open() and flock().
+    if (!st.st_nlink) {
+      close(fd);
+      continue;
+    }
+    if (!S_ISREG(st.st_mode) || st.st_nlink != 1) cleanup(-EINVAL);
+    if (st.st_size) try2(check_lock_pid(fd));
+    // Only the owner may clear metadata left by an interrupted run.
+    try2_e(ftruncate(fd, 0));
+    return fd;
+  cleanup:
+    close(fd);
+    return retcode;
+  }
+}
+
+int parse_lock_file(FILE* file, struct lock_content* c) {
   char* line raii(freestrp) = NULL;
   size_t len = 0;
   ssize_t read;
@@ -359,13 +407,9 @@ int parse_lock_file(FILE* file, struct lock_content* c, bool strict) {
     try(parse_kv(line, &k, &v));
 
     if (strcmp(k, "version") == 0) {
-      if (strcmp(v, argp_program_version) != 0) {
-        const char* s = _("current Mimic version is %s, but lock file's is '%s'");
-        if (strict)
-          ret(-EINVAL, s, argp_program_version, v);
-        else
-          log_warn(s, argp_program_version, v);
-      }
+      if (strcmp(v, argp_program_version) != 0)
+        log_warn(_("current Mimic version is %s, but lock file's is '%s'"), argp_program_version,
+                 v);
       version_checked = true;
     } else if (strcmp(k, "pid") == 0)
       try(parse_int_any(v, &c->pid));
@@ -384,13 +428,7 @@ int parse_lock_file(FILE* file, struct lock_content* c, bool strict) {
     else if (!try(parse_setting(k, v, &c->settings)))
       ret(-EINVAL, _("unknown key '%s'"), k);
   }
-  if (!version_checked) {
-    const char* s = _("no version found in lock file");
-    if (strict)
-      ret(-EINVAL, s);
-    else
-      log_warn(s);
-  }
+  if (!version_checked) log_warn(_("no version found in lock file"));
   return 0;
 }
 

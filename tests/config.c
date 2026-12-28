@@ -1,6 +1,7 @@
 #include <assert.h>
 #include <errno.h>  // IWYU pragma: keep
 #include <stdlib.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #define main mimic_main
@@ -12,7 +13,64 @@ static void replace_file(const char* path, const char* contents) {
   assert(file && fputs(contents, file) >= 0 && fclose(file) == 0);
 }
 
-int main(void) {
+static void test_lock_file(const char* path) {
+  // Exit during startup, before any metadata is available to identify the owner.
+  pid_t pid = fork();
+  assert(pid >= 0);
+  if (!pid) {
+    assert(acquire_lock_file(path) >= 0);
+    assert(acquire_lock_file(path) == -EWOULDBLOCK);
+    _exit(0);
+  }
+  int status;
+  assert(waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+
+  int fd = acquire_lock_file(path);
+  assert(fd >= 0);
+  assert(write(fd, "pid=", 4) == 4);
+  assert(acquire_lock_file(path) == -EWOULDBLOCK);
+  assert(lseek(fd, 0, SEEK_END) == 4);
+  close(fd);
+
+  // A partial write must also be recoverable.
+  fd = acquire_lock_file(path);
+  assert(fd >= 0 && lseek(fd, 0, SEEK_END) == 0);
+  close(fd);
+
+  // Earlier versions write their PID without holding flock.
+  char metadata[128];
+  int len =
+    snprintf(metadata, sizeof(metadata), "version=0.7.2\npid=%d\nlink_type=eth\n", getpid());
+  replace_file(path, metadata);
+  assert(acquire_lock_file(path) == -EWOULDBLOCK);
+  FILE* file = fopen(path, "r");
+  char contents[sizeof(metadata)];
+  assert(file && fread(contents, 1, sizeof(contents), file) == (size_t)len);
+  assert(memcmp(contents, metadata, len) == 0);
+  fclose(file);
+
+  // 0.8.0+ always takes flock, so an unlocked file is stale even if its PID was reused.
+  snprintf(metadata, sizeof(metadata), "version=0.8.0\npid=%d\nlink_type=eth\n", getpid());
+  replace_file(path, metadata);
+  fd = acquire_lock_file(path);
+  assert(fd >= 0 && lseek(fd, 0, SEEK_END) == 0);
+  close(fd);
+
+  // The child has been reaped, so its PID no longer owns the file.
+  snprintf(metadata, sizeof(metadata), "version=0.7.2\npid=%d\nlink_type=eth\n", pid);
+  replace_file(path, metadata);
+  fd = acquire_lock_file(path);
+  assert(fd >= 0 && lseek(fd, 0, SEEK_END) == 0);
+  assert(unlink(path) == 0);
+  close(fd);
+}
+
+int main(int argc, char** argv) {
+  if (argc == 3 && strcmp(argv[1], "lock") == 0) {
+    test_lock_file(argv[2]);
+    return 0;
+  }
+  assert(argc == 1);
   char path[] = "/tmp/mimic-config-XXXXXX";
   int fd = mkstemp(path);
   assert(fd >= 0);
