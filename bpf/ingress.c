@@ -171,8 +171,11 @@ int ingress_handler(struct xdp_md* xdp) {
 
   if (ipv4) {
     if (ipv4_is_fragment(ipv4)) return XDP_PASS;
-    ip_end = l2_end + (ipv4->ihl << 2);
-    transport_len = ntohs(ipv4->tot_len) - (ipv4->ihl << 2);
+    __u32 ip_hdr_len = ipv4->ihl << 2;
+    __u32 tot_len = ntohs(ipv4->tot_len);
+    if (ip_hdr_len < sizeof(*ipv4) || tot_len < ip_hdr_len) return XDP_DROP;
+    ip_end = l2_end + ip_hdr_len;
+    transport_len = tot_len - ip_hdr_len;
     ip_proto = ipv4->protocol;
   } else if (ipv6) {
     __u32 ext_len;
@@ -190,7 +193,9 @@ int ingress_handler(struct xdp_md* xdp) {
   if (!settings) return XDP_PASS;
   struct conn_tuple conn_key = gen_conn_key(QUARTET_TCP);
   __u32 tcp_hdr_len = tcp->doff << 2;
-  if (tcp_hdr_len < sizeof(*tcp) || tcp_hdr_len > transport_len) return XDP_DROP;
+  if (tcp_hdr_len < sizeof(*tcp) || tcp_hdr_len > transport_len ||
+      ip_end + transport_len > bpf_xdp_get_buff_len(xdp))
+    return XDP_DROP;
   __u32 payload_len = transport_len - tcp_hdr_len;
 
   log_tcp(true, &conn_key, tcp, payload_len);
@@ -248,7 +253,7 @@ int ingress_handler(struct xdp_md* xdp) {
   bool refresh_stale = true, will_send_ctrl_packet = true, will_drop = true, newly_estab = false;
 
   __be32 flags = 0;
-  __u32 seq = 0, ack_seq = 0, cooldown = 0, window;
+  __u32 seq = 0, ack_seq = 0, cooldown = 0, padding = 0, window;
   __u32 random = bpf_get_prandom_u32();
 
   struct rb_item *ctrl_item = NULL, *pktbuf_item = NULL;
@@ -390,6 +395,12 @@ int ingress_handler(struct xdp_md* xdp) {
         // Empty segment without PSH will be treated as control packet (window update)
         will_send_ctrl_packet = false;
       } else br_likely {
+        padding = conn_padding(conn, ntohl(tcp->seq), ntohl(tcp->ack_seq));
+        if (unlikely(payload_len < padding)) {
+          will_send_ctrl_packet = false;
+          refresh_stale = false;
+          break;
+        }
         will_send_ctrl_packet = will_drop = false;
         conn->ack_seq = next_ack_seq(tcp, payload_len);
         __u32 upper_bound = DEFAULT_WINDOW / 2;
@@ -444,7 +455,6 @@ unlock:
     use_pktbuf(pktbuf_item, newly_estab ? RB_ITEM_CONSUME_PKTBUF : RB_ITEM_FREE_PKTBUF, pktbuf);
   if (will_drop) return XDP_DROP;
 
-  __u32 padding = conn_padding(conn, ntohl(tcp->seq), ntohl(tcp->ack_seq));
   size_t reserve_len = TCP_UDP_HEADER_DIFF + padding;
   if (ipv4) {
     __be16 old_len = ipv4->tot_len;

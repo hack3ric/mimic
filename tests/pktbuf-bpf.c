@@ -50,6 +50,148 @@ static int handle_event(void* ctx, void* data, size_t len) {
   return 0;
 }
 
+static void test_length_bounds(struct mimic_bpf* skel, const struct conn_tuple* key) {
+  int fd = bpf_map__fd(skel->maps.mimic_conns);
+  int ingress = bpf_program__fd(skel->progs.ingress_handler);
+  int egress = bpf_program__fd(skel->progs.egress_handler);
+
+  struct connection base = conn_init(&DEFAULT_SETTINGS, 0), got;
+  base.state = CONN_ESTABLISHED;
+  base.seq = 10;
+  base.ack_seq = 100;
+  base.window = DEFAULT_WINDOW;
+  base.peer_window = DEFAULT_WINDOW;
+  base.settings.padding = 8;
+
+  struct {
+    struct ethhdr eth;
+    struct iphdr ip;
+    struct tcphdr tcp;
+    __u8 data[10];
+  } __attribute__((packed)) rx = {
+    .eth.h_proto = htons(ETH_P_IP),
+    .ip = {.version = 4,
+           .ihl = 5,
+           .protocol = IPPROTO_TCP,
+           .saddr = key->remote.s6_addr32[3],
+           .daddr = key->local.s6_addr32[3]},
+    .tcp = {.source = htons(key->remote_port),
+            .dest = htons(key->local_port),
+            .doff = 5,
+            .seq = htonl(100),
+            .ack_seq = htonl(10),
+            .ack = 1,
+            .psh = 1},
+  };
+  struct {
+    struct ethhdr eth;
+    struct iphdr ip;
+    struct udphdr udp;
+    __u8 data[20];
+  } __attribute__((packed)) out;
+
+  // Ingress: ihl < 5, tot_len < ihl * 4, truncated buffer, and payload_len < padding.
+  const struct {
+    __u8 ihl;
+    __u16 tot_len;
+    __u32 size_in;
+  } bad_rx[] = {
+    {4, 40, sizeof(rx)}, {5, 16, sizeof(rx)}, {5, 60, offsetof(typeof(rx), data)},
+    {5, 44, sizeof(rx)},  // payload_len = 4 < padding = 8, with trailing frame bytes.
+    {5, 40, sizeof(rx)},  // payload_len = 0 < padding = 8 with PSH set.
+  };
+  for (size_t i = 0; i < sizeof_array(bad_rx); i++) {
+    rx.ip.ihl = bad_rx[i].ihl;
+    rx.ip.tot_len = htons(bad_rx[i].tot_len);
+    assert(bpf_map_update_elem(fd, key, &base, BPF_ANY) == 0);
+    LIBBPF_OPTS(bpf_test_run_opts, opts, .data_in = &rx, .data_size_in = bad_rx[i].size_in,
+                .data_out = &out, .data_size_out = sizeof(out));
+    assert(bpf_prog_test_run_opts(ingress, &opts) == 0 && opts.retval == XDP_DROP);
+    assert(bpf_map_lookup_elem_flags(fd, key, &got, BPF_F_LOCK) == 0);
+    assert(got.ack_seq == base.ack_seq && got.window == base.window && got.stale_tstamp == 0);
+  }
+
+  // Empty control packet (PSH=0) is still accepted when padding > 0.
+  rx.ip.ihl = 5;
+  rx.ip.tot_len = htons(40);
+  rx.tcp.psh = 0;
+  assert(bpf_map_update_elem(fd, key, &base, BPF_ANY) == 0);
+  LIBBPF_OPTS(bpf_test_run_opts, ctrl_opts, .data_in = &rx,
+              .data_size_in = offsetof(typeof(rx), data));
+  assert(bpf_prog_test_run_opts(ingress, &ctrl_opts) == 0 && ctrl_opts.retval == XDP_DROP);
+  assert(bpf_map_lookup_elem_flags(fd, key, &got, BPF_F_LOCK) == 0 && got.stale_tstamp != 0);
+
+  // Empty UDP datagram carrying exact padding restores cleanly.
+  rx.ip.tot_len = htons(48);
+  rx.tcp.psh = 1;
+  assert(bpf_map_update_elem(fd, key, &base, BPF_ANY) == 0);
+  LIBBPF_OPTS(bpf_test_run_opts, ok_opts, .data_in = &rx,
+              .data_size_in = offsetof(typeof(rx), data) + 8, .data_out = &out,
+              .data_size_out = sizeof(out));
+  assert(bpf_prog_test_run_opts(ingress, &ok_opts) == 0 && ok_opts.retval == XDP_PASS);
+  assert(ok_opts.data_size_out == offsetof(typeof(out), data) && out.ip.protocol == IPPROTO_UDP);
+  assert(ntohs(out.ip.tot_len) == 28 && ntohs(out.udp.len) == sizeof(out.udp));
+
+  // Egress: ihl < 5, tot_len < ihl * 4, udp.len < 8, udp.len > transport_len, truncated skb.
+  struct {
+    struct ethhdr eth;
+    struct iphdr ip;
+    struct udphdr udp;
+    __u8 data[20];
+  } __attribute__((packed)) tx = {
+    .eth.h_proto = htons(ETH_P_IP),
+    .ip = {.version = 4,
+           .ihl = 5,
+           .protocol = IPPROTO_UDP,
+           .saddr = key->local.s6_addr32[3],
+           .daddr = key->remote.s6_addr32[3]},
+    .udp = {.source = htons(key->local_port), .dest = htons(key->remote_port)},
+  };
+  base.settings.padding = 0;
+  const struct {
+    __u8 ihl;
+    __u16 tot_len, udp_len;
+    __u32 size_in;
+  } bad_tx[] = {
+    {4, 28, 8, sizeof(tx)},
+    {5, 16, 8, sizeof(tx)},
+    {5, 28, 4, sizeof(tx)},
+    {5, 28, 20, sizeof(tx)},
+    {5, 48, 28, offsetof(typeof(tx), data)},
+  };
+  for (size_t i = 0; i < sizeof_array(bad_tx); i++) {
+    tx.ip.ihl = bad_tx[i].ihl;
+    tx.ip.tot_len = htons(bad_tx[i].tot_len);
+    tx.udp.len = htons(bad_tx[i].udp_len);
+    assert(bpf_map_update_elem(fd, key, &base, BPF_ANY) == 0);
+    LIBBPF_OPTS(bpf_test_run_opts, opts, .data_in = &tx, .data_size_in = bad_tx[i].size_in);
+    assert(bpf_prog_test_run_opts(egress, &opts) == 0 && opts.retval == TC_ACT_SHOT);
+    assert(bpf_map_lookup_elem_flags(fd, key, &got, BPF_F_LOCK) == 0 && got.seq == base.seq);
+  }
+
+  // Egress: drop datagrams whose expanded IPv4 tot_len would wrap past 65535.
+  __u8* big = calloc(1, sizeof(struct ethhdr) + 65535);
+  assert(big);
+  const struct {
+    __u16 tot_len;
+    __s16 padding;
+  } wraps[] = {{65524, 0}, {65520, 4}};
+  for (size_t i = 0; i < sizeof_array(wraps); i++) {
+    tx.ip.ihl = 5;
+    tx.ip.tot_len = htons(wraps[i].tot_len);
+    tx.udp.len = htons(wraps[i].tot_len - sizeof(tx.ip));
+    memcpy(big, &tx, offsetof(typeof(tx), data));
+    base.settings.padding = wraps[i].padding;
+    assert(bpf_map_update_elem(fd, key, &base, BPF_ANY) == 0);
+    LIBBPF_OPTS(bpf_test_run_opts, opts, .data_in = big,
+                .data_size_in = sizeof(struct ethhdr) + wraps[i].tot_len);
+    assert(bpf_prog_test_run_opts(egress, &opts) == 0 && opts.retval == TC_ACT_SHOT);
+    assert(bpf_map_lookup_elem_flags(fd, key, &got, BPF_F_LOCK) == 0);
+    assert(got.seq == base.seq && got.peer_window == base.peer_window);
+  }
+  free(big);
+}
+
 static void test_ipv4_fragments(struct mimic_bpf* skel, const struct conn_tuple* key,
                                 bool ingress) {
   int fd = bpf_map__fd(skel->maps.mimic_conns);
@@ -368,6 +510,8 @@ int main(void) {
   test_ipv4_fragments(skel, &key, false);
   test_ipv4_fragments(skel, &key, true);
   puts("BPF IPv4 fragment tests passed");
+  test_length_bounds(skel, &key);
+  puts("BPF packet length bounds tests passed");
   test_ipv4_ingress_checksum(skel, &key);
   puts("BPF IPv4 ingress checksum tests passed");
   test_ipv4_disabled_checksum(skel, &key);

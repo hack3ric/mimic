@@ -9,8 +9,8 @@
 #include "main.h"
 
 // Extend socket buffer and move n bytes from front to back.
-static inline int mangle_data(struct __sk_buff* skb, __u16 offset, __u32 padding_len) {
-  __u16 data_len = skb->len - offset;
+static inline int mangle_data(struct __sk_buff* skb, __u32 offset, __u32 padding_len) {
+  __u32 data_len = skb->len - offset;
   size_t reserve_len = TCP_UDP_HEADER_DIFF + padding_len;
   try_shot(bpf_skb_change_tail(skb, skb->len + reserve_len, 0));
   __u32 buf[(MAX_RESERVE_LEN + 3) / 4] = {};
@@ -50,7 +50,7 @@ int egress_handler(struct __sk_buff* skb) {
   struct iphdr* ipv4 = NULL;
   struct ipv6hdr* ipv6 = NULL;
   __u8* ipv6_proto = NULL;
-  __u32 l2_end, ip_end, ip_proto = 0;
+  __u32 l2_end, ip_end, ip_len = 0, transport_len = 0, ip_proto = 0;
 
   switch (link_type) {
     case LINK_ETH:
@@ -80,7 +80,12 @@ int egress_handler(struct __sk_buff* skb) {
 
   if (ipv4) {
     if (ipv4_is_fragment(ipv4)) return MIMIC_TC_CONTINUE;
-    ip_end = l2_end + (ipv4->ihl << 2);
+    __u32 ip_hdr_len = ipv4->ihl << 2;
+    __u32 tot_len = ntohs(ipv4->tot_len);
+    if (ip_hdr_len < sizeof(*ipv4) || tot_len < ip_hdr_len) return TC_ACT_SHOT;
+    ip_end = l2_end + ip_hdr_len;
+    ip_len = tot_len;
+    transport_len = tot_len - ip_hdr_len;
     ip_proto = ipv4->protocol;
   } else if (ipv6) {
     __u32 ext_len;
@@ -88,6 +93,8 @@ int egress_handler(struct __sk_buff* skb) {
     if (!ipv6_proto) return TC_ACT_SHOT;
     ip_proto = *ipv6_proto;
     ip_end = l2_end + sizeof(*ipv6) + ext_len;
+    ip_len = ntohs(ipv6->payload_len);
+    transport_len = ip_len - ext_len;
   }
 
   if (ip_proto != IPPROTO_UDP) return MIMIC_TC_CONTINUE;
@@ -97,6 +104,9 @@ int egress_handler(struct __sk_buff* skb) {
 
   struct filter_settings* settings = matches_whitelist(QUARTET_UDP);
   if (!settings) return MIMIC_TC_CONTINUE;
+  __u16 udp_len = ntohs(udp->len);
+  if (udp_len < sizeof(*udp) || udp_len > transport_len || ip_end + udp_len > skb->len)
+    return TC_ACT_SHOT;
   struct conn_tuple conn_key = gen_conn_key(QUARTET_UDP);
   struct connection* conn = bpf_map_lookup_elem(&mimic_conns, &conn_key);
   if (unlikely(!conn)) {
@@ -107,7 +117,6 @@ int egress_handler(struct __sk_buff* skb) {
     conn = try_p_shot(bpf_map_lookup_elem(&mimic_conns, &conn_key));
   }
 
-  __u16 udp_len = ntohs(udp->len);
   __u16 payload_len = udp_len - sizeof(*udp);
   __u32 seq = 0, ack_seq = 0, padding;
   __u32 random = bpf_get_prandom_u32();
@@ -119,6 +128,10 @@ int egress_handler(struct __sk_buff* skb) {
   }
   if (likely(conn->state == CONN_ESTABLISHED)) {
     padding = conn_padding(conn, conn->seq, conn->ack_seq);
+    if (unlikely(ip_len + TCP_UDP_HEADER_DIFF + padding > 0xffff)) {
+      bpf_spin_unlock(&conn->lock);
+      return TC_ACT_SHOT;
+    }
     if (conn->peer_window < DEFAULT_WINDOW / 2) {
       // Peer window (lower bound) reaches threshold, sending window probe every 10ms.
       // In extreme cases, drop packets before the window complete fills up.
@@ -144,6 +157,10 @@ int egress_handler(struct __sk_buff* skb) {
         }
         // The probe advanced seq, and ack_seq may have changed while unlocked.
         padding = conn_padding(conn, conn->seq, conn->ack_seq);
+        if (unlikely(ip_len + TCP_UDP_HEADER_DIFF + padding > 0xffff)) {
+          bpf_spin_unlock(&conn->lock);
+          return TC_ACT_SHOT;
+        }
       }
       if (conn->peer_window < payload_len + padding) {
         bpf_spin_unlock(&conn->lock);
