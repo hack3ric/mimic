@@ -142,17 +142,80 @@ static inline int read_tcp_options(struct xdp_md* xdp, struct tcphdr* tcp, __u32
   return ctx.ret;
 }
 
+static __always_inline bool icmp_addrs_valid(const struct iphdr* ipv4, const struct ipv6hdr* ipv6) {
+  if (ipv4) {
+    __u32 saddr = ntohl(ipv4->saddr);
+    __u32 daddr = ntohl(ipv4->daddr);
+    // Reject unspecified (0.0.0.0/8), multicast (224.0.0.0/4) and reserved/broadcast (240.0.0.0/4).
+    if ((saddr >> 24) == 0 || (daddr >> 24) == 0) return false;
+    if ((saddr >> 28) >= 0xe || (daddr >> 28) >= 0xe) return false;
+    return true;
+  }
+  if (ipv6) {
+    if (ipv6->saddr.s6_addr8[0] == 0xff || ipv6->daddr.s6_addr8[0] == 0xff) return false;
+    if ((ipv6->saddr.s6_addr32[0] | ipv6->saddr.s6_addr32[1] | ipv6->saddr.s6_addr32[2] |
+         ipv6->saddr.s6_addr32[3]) == 0)
+      return false;
+    if ((ipv6->daddr.s6_addr32[0] | ipv6->daddr.s6_addr32[1] | ipv6->daddr.s6_addr32[2] |
+         ipv6->daddr.s6_addr32[3]) == 0)
+      return false;
+    return true;
+  }
+  return false;
+}
+
+// Fixed 1/s rate limit across all CPUs before reserving ring buffer space.
+static __always_inline bool icmp_rate_limit(__u64 now) {
+  __u64 last = *(volatile __u64*)&icmp_last_tstamp;
+  if (last && time_diff(SECOND, now, last) < 1) return false;
+  return __sync_val_compare_and_swap(&icmp_last_tstamp, last, now) == last;
+}
+
+static __always_inline int handle_ingress_udp(struct xdp_md* xdp, struct iphdr* ipv4,
+                                              struct ipv6hdr* ipv6, __u32 l2_end, __u32 ip_end,
+                                              __u32 ip_len, __u32 hdr_len, bool l2_mcast,
+                                              bool is_frag) {
+  decl_pass(struct udphdr, udp, ip_end, xdp);
+  struct filter_settings* settings = matches_whitelist(QUARTET_UDP_IN);
+  if (!settings) return XDP_PASS;
+
+  if (settings->ingress_udp == INGRESS_UDP_PASS) return XDP_PASS;
+  if (settings->ingress_udp != INGRESS_UDP_ICMP || is_frag) return XDP_DROP;
+
+  if ((ipv4 && hdr_len < sizeof(*ipv4)) || hdr_len > ip_len) return XDP_DROP;
+  __u32 transport_len = ip_len - hdr_len;
+  __u16 udp_len = ntohs(udp->len);
+  if (udp_len < sizeof(*udp) || udp_len > transport_len ||
+      ip_end + transport_len > bpf_xdp_get_buff_len(xdp))
+    return XDP_DROP;
+
+  // RFC 1122 / RFC 4443: never reply to broadcast, multicast, or unspecified addresses.
+  if (l2_mcast || !icmp_addrs_valid(ipv4, ipv6)) return XDP_DROP;
+
+  __u64 tstamp = bpf_ktime_get_boot_ns();
+  if (!icmp_rate_limit(tstamp)) return XDP_DROP;
+
+  __u32 quote_len = ipv4 ? min(ip_len, (__u32)ICMPV4_MAX_QUOTE)
+                         : min((__u32)sizeof(*ipv6) + ip_len, (__u32)ICMPV6_MAX_QUOTE);
+  struct conn_tuple conn_key = gen_conn_key(QUARTET_UDP_IN);
+  send_icmp_unreach(xdp, l2_end, quote_len, &conn_key);
+  return XDP_DROP;
+}
+
 SEC("xdp.frags")
 int ingress_handler(struct xdp_md* xdp) {
   struct iphdr* ipv4 = NULL;
   struct ipv6hdr* ipv6 = NULL;
   __u8* ipv6_proto = NULL;
   __u32 l2_end, ip_end, ip_len, hdr_len;
+  __u8 l4_proto = 0;
+  bool l2_mcast = false, is_frag = false;
 
   switch (link_type) {
     case LINK_ETH:
       l2_end = ETH_HLEN;
       decl_pass(struct ethhdr, eth, 0, xdp);
+      l2_mcast = eth->h_dest[0] & 1;
       __u16 eth_proto = ntohs(eth->h_proto);
       switch (eth_proto) {
         case ETH_P_IP: redecl_pass(struct iphdr, ipv4, l2_end, xdp); break;
@@ -176,19 +239,42 @@ int ingress_handler(struct xdp_md* xdp) {
   }
 
   if (ipv4) {
-    if (ipv4->protocol != IPPROTO_TCP || ipv4_is_fragment(ipv4)) return XDP_PASS;
+    l4_proto = ipv4->protocol;
+    if (l4_proto == IPPROTO_TCP) {
+      if (ipv4_is_fragment(ipv4)) return XDP_PASS;
+    } else if (l4_proto == IPPROTO_UDP) {
+      if (ipv4_is_non_first_fragment(ipv4)) return XDP_PASS;
+      is_frag = ipv4_is_fragment(ipv4);
+    } else {
+      return XDP_PASS;
+    }
     hdr_len = ipv4->ihl << 2;
     // Keep the port lookup outside the fixed header. Reject a short IHL only after a match.
     ip_end = l2_end + max(hdr_len, sizeof(*ipv4));
     ip_len = ntohs(ipv4->tot_len);
   } else if (ipv6) {
     ipv6_proto = ipv6_transport_proto(ipv6, xdp_data_end(xdp), &hdr_len, false);
-    if (!ipv6_proto || *ipv6_proto != IPPROTO_TCP) return XDP_PASS;
+    if (!ipv6_proto) return XDP_PASS;
     ip_end = l2_end + sizeof(*ipv6) + hdr_len;
     ip_len = ntohs(ipv6->payload_len);
+    if (*ipv6_proto == IPPROTO_TCP || *ipv6_proto == IPPROTO_UDP) {
+      l4_proto = *ipv6_proto;
+    } else if (*ipv6_proto == IPPROTO_FRAGMENT) {
+      decl_pass(struct frag_hdr, frag, ip_end, xdp);
+      if ((ntohs(frag->frag_off) & 0xfff8) != 0 || frag->nexthdr != IPPROTO_UDP) return XDP_PASS;
+      is_frag = true;
+      hdr_len += sizeof(*frag);
+      ip_end += sizeof(*frag);
+      l4_proto = IPPROTO_UDP;
+    } else {
+      return XDP_PASS;
+    }
   } else {
     return XDP_PASS;
   }
+
+  if (l4_proto == IPPROTO_UDP)
+    return handle_ingress_udp(xdp, ipv4, ipv6, l2_end, ip_end, ip_len, hdr_len, l2_mcast, is_frag);
 
   decl_pass(struct tcphdr, tcp, ip_end, xdp);
   struct filter_settings* settings = matches_whitelist(QUARTET_TCP);

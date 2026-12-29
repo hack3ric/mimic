@@ -9,6 +9,7 @@
 
 extern int log_verbosity;
 extern enum link_type link_type;
+extern __aligned_u64 icmp_last_tstamp;
 
 struct mimic_whitelist_map {
   __uint(type, BPF_MAP_TYPE_HASH);
@@ -54,6 +55,7 @@ struct ph_part {
 // clang-format off
 #define QUARTET_DEF bool outgoing, struct iphdr* ipv4, struct ipv6hdr* ipv6, __be16 src, __be16 dst
 #define QUARTET_UDP true, ipv4, ipv6, udp->source, udp->dest
+#define QUARTET_UDP_IN false, ipv4, ipv6, udp->source, udp->dest
 #define QUARTET_TCP false, ipv4, ipv6, tcp->source, tcp->dest
 // clang-format on
 
@@ -130,6 +132,7 @@ static inline void log_destroy(struct conn_tuple* conn, enum destroy_type type, 
 
 int send_ctrl_packet(struct conn_tuple* conn, __be32 flags, __u32 seq, __u32 ack_seq, __u32 window);
 int store_packet(struct __sk_buff* skb, __u32 pkt_off, struct conn_tuple* key);
+int send_icmp_unreach(struct xdp_md* xdp, __u32 pkt_off, __u32 quote_len, struct conn_tuple* key);
 // Reserve before taking ownership of conn->pktbuf, so a full ring cannot lose it.
 static __always_inline struct rb_item* reserve_pktbuf(struct connection* conn) {
   return conn->pktbuf ? bpf_ringbuf_reserve(&mimic_rb, sizeof(struct rb_item), 0) : NULL;
@@ -195,6 +198,11 @@ static __always_inline void use_pktbuf(struct rb_item* item, enum rb_item_type t
 static inline bool ipv4_is_fragment(const struct iphdr* ipv4) {
   const __u16 more_fragments = 0x2000, offset_mask = 0x1fff;
   return ipv4->frag_off & htons(more_fragments | offset_mask);
+}
+
+static inline bool ipv4_is_non_first_fragment(const struct iphdr* ipv4) {
+  const __u16 offset_mask = 0x1fff;
+  return ipv4->frag_off & htons(offset_mask);
 }
 
 static inline bool ipv6_is_ext(__u8 nexthdr) {

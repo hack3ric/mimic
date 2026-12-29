@@ -186,6 +186,10 @@ static inline void freestrp(char** ptr) { freep((void*)ptr); }
 // Used for reading packet data in bulk
 #define SEGMENT_SIZE 64
 
+// RFC 1812 §4.3.2.3 (576 - 20 IPv4 - 8 ICMP) and RFC 4443 §3.1 (1280 - 40 IPv6 - 8 ICMPv6).
+#define ICMPV4_MAX_QUOTE 548
+#define ICMPV6_MAX_QUOTE 1232
+
 // Value of window size should be calculated from:
 //   2 * 1000 * speed (MB/s) * latency (ms)
 // This ensures window probe packets have time to reach to peer before the window fills up, even if
@@ -506,6 +510,7 @@ struct rb_item {
     RB_ITEM_STORE_PACKET,
     RB_ITEM_CONSUME_PKTBUF,
     RB_ITEM_FREE_PKTBUF,
+    RB_ITEM_SEND_ICMP_UNREACH,
   } type;
   union {
     struct log_event log_event;
@@ -514,6 +519,10 @@ struct rb_item {
       struct conn_tuple conn_key;
       __u16 len;
     } store_packet;
+    struct {
+      struct conn_tuple conn_key;
+      __u16 len;
+    } icmp_unreach;
     __aligned_u64 pktbuf;
   };
   // additional buffer follows
@@ -538,6 +547,7 @@ ASSERT_OFFSET(struct log_event, info, 4);
 ASSERT_LAYOUT(struct rb_item, 64, 8);
 ASSERT_OFFSET(struct rb_item, log_event, 8);
 ASSERT_OFFSET(struct rb_item, store_packet.len, 44);
+ASSERT_OFFSET(struct rb_item, icmp_unreach.len, 44);
 ASSERT_OFFSET(struct rb_item, pktbuf, 8);
 ASSERT_LAYOUT(enum link_type, 4, 4);
 
