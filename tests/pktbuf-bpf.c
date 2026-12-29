@@ -32,6 +32,10 @@ static unsigned int control_packets;
 static struct send_options last_control;
 static bool expect_control;
 static enum rb_item_type release_type;
+static unsigned int icmp_events;
+static struct conn_tuple last_icmp_conn;
+static __u16 last_icmp_len;
+static __u8 last_icmp_quote[ICMPV6_MAX_QUOTE];
 
 static int handle_event(void* ctx, void* data, size_t len) {
   UNUSED(ctx);
@@ -46,6 +50,14 @@ static int handle_event(void* ctx, void* data, size_t len) {
     assert(item->pktbuf == TEST_PKTBUF);
     releases++;
     release_type = item->type;
+  }
+  if (item->type == RB_ITEM_SEND_ICMP_UNREACH) {
+    assert(len >= sizeof(struct rb_item) + item->icmp_unreach.len);
+    assert(item->icmp_unreach.len <= sizeof(last_icmp_quote));
+    icmp_events++;
+    last_icmp_conn = item->icmp_unreach.conn_key;
+    last_icmp_len = item->icmp_unreach.len;
+    memcpy(last_icmp_quote, item + 1, item->icmp_unreach.len);
   }
   return 0;
 }
@@ -149,10 +161,12 @@ static void test_unmatched(struct mimic_bpf* skel, const struct conn_tuple* key)
   // Even a candidate protocol with inconsistent lengths must match a filter before a drop.
   assert_passthrough(ingress, &v4, sizeof(v4), XDP_PASS);
   v4.ip.protocol = IPPROTO_UDP;
+  assert_passthrough(ingress, &v4, sizeof(v4), XDP_PASS);
   assert_passthrough(egress, &v4, sizeof(v4), MIMIC_TC_CONTINUE);
   v6.ip.payload_len = htons(4);
   assert_passthrough(ingress, &v6, sizeof(v6), XDP_PASS);
   v6.hop[0] = IPPROTO_UDP;
+  assert_passthrough(ingress, &v6, sizeof(v6), XDP_PASS);
   assert_passthrough(egress, &v6, sizeof(v6), MIMIC_TC_CONTINUE);
 
   // TC's test runner rejects truncated base IP headers before calling the program.
@@ -554,6 +568,210 @@ static void test_ipv6_extensions(struct mimic_bpf* skel, int whitelist_fd, size_
   assert(memcmp(&input, &wire, input_len) == 0);
 }
 
+static void test_ingress_udp(struct mimic_bpf* skel, int whitelist_fd, const struct conn_tuple* key,
+                             struct ring_buffer* rb) {
+  int ingress = bpf_program__fd(skel->progs.ingress_handler);
+  struct filter f_local = {.origin = O_LOCAL, .ip = key->local, .port = key->local_port};
+  struct filter f_remote = {.origin = O_REMOTE, .ip = key->remote, .port = key->remote_port};
+  struct filter_info info = {.settings = DEFAULT_SETTINGS};
+
+  struct {
+    struct ethhdr eth;
+    struct iphdr ip;
+    struct udphdr udp;
+    __u8 data[700];
+  } __attribute__((packed)) v4 = {
+    .eth.h_proto = htons(ETH_P_IP),
+    .ip = {.version = 4,
+           .ihl = 5,
+           .tot_len = htons(sizeof(struct iphdr) + sizeof(struct udphdr) + 20),
+           .protocol = IPPROTO_UDP,
+           .saddr = key->remote.s6_addr32[3],
+           .daddr = key->local.s6_addr32[3]},
+    .udp = {.source = htons(key->remote_port),
+            .dest = htons(key->local_port),
+            .len = htons(sizeof(struct udphdr) + 20)},
+  };
+  for (size_t i = 0; i < sizeof(v4.data); i++) v4.data[i] = i + 1;
+  size_t small_v4 = sizeof(v4.eth) + sizeof(v4.ip) + sizeof(v4.udp) + 20;
+
+  // Default policy drops matching incoming UDP silently without touching conntrack.
+  icmp_events = 0;
+  LIBBPF_OPTS(bpf_test_run_opts, opts, .data_in = &v4, .data_size_in = small_v4);
+  assert(bpf_prog_test_run_opts(ingress, &opts) == 0);
+  assert(opts.retval == XDP_DROP && ring_buffer__consume(rb) == 0 && icmp_events == 0);
+
+  // Explicit pass leaves the UDP datagram untouched.
+  info.settings.ingress_udp = INGRESS_UDP_PASS;
+  assert(bpf_map_update_elem(whitelist_fd, &f_local, &info, BPF_ANY) == 0);
+  assert_passthrough(ingress, &v4, small_v4, XDP_PASS);
+  assert(ring_buffer__consume(rb) == 0 && icmp_events == 0);
+
+  // Explicit icmp drops the datagram, quotes the original IPv4 packet, and rate-limits to 1/s.
+  info.settings.ingress_udp = INGRESS_UDP_ICMP;
+  assert(bpf_map_update_elem(whitelist_fd, &f_local, &info, BPF_ANY) == 0);
+  skel->bss->icmp_last_tstamp = 0;
+  assert(bpf_prog_test_run_opts(ingress, &opts) == 0);
+  assert(opts.retval == XDP_DROP && ring_buffer__consume(rb) == 1 && icmp_events == 1);
+  assert(memcmp(&last_icmp_conn, key, sizeof(*key)) == 0);
+  assert(last_icmp_len == sizeof(v4.ip) + sizeof(v4.udp) + 20);
+  assert(memcmp(last_icmp_quote, &v4.ip, last_icmp_len) == 0);
+  assert(skel->bss->icmp_last_tstamp != 0);
+
+  // A second probe within one second is dropped without queueing another ICMP reply.
+  assert(bpf_prog_test_run_opts(ingress, &opts) == 0);
+  assert(opts.retval == XDP_DROP && ring_buffer__consume(rb) == 0 && icmp_events == 1);
+
+  // Once a second elapses, another probe is quoted and truncated at ICMPV4_MAX_QUOTE.
+  skel->bss->icmp_last_tstamp -= 2 * SECOND;
+  v4.ip.tot_len = htons(sizeof(v4.ip) + sizeof(v4.udp) + sizeof(v4.data));
+  v4.udp.len = htons(sizeof(v4.udp) + sizeof(v4.data));
+  opts.data_size_in = sizeof(v4);
+  assert(bpf_prog_test_run_opts(ingress, &opts) == 0);
+  assert(opts.retval == XDP_DROP && ring_buffer__consume(rb) == 1 && icmp_events == 2);
+  assert(last_icmp_len == ICMPV4_MAX_QUOTE);
+  assert(memcmp(last_icmp_quote, &v4.ip, ICMPV4_MAX_QUOTE) == 0);
+
+  // Restore normal size and verify malformed packets and fragments never queue ICMP.
+  v4.ip.tot_len = htons(sizeof(v4.ip) + sizeof(v4.udp) + 20);
+  v4.udp.len = htons(sizeof(v4.udp) + 20);
+  opts.data_size_in = small_v4;
+
+  const struct {
+    __u8 ihl;
+    __u16 tot_len, udp_len, frag_off;
+    __u32 size_in;
+    __u32 expected;
+  } v4_edge[] = {
+    {4, 48, 28, 0, small_v4, XDP_DROP},       // Short IHL.
+    {5, 16, 28, 0, small_v4, XDP_DROP},       // tot_len < hdr_len.
+    {5, 48, 4, 0, small_v4, XDP_DROP},        // udp.len < 8.
+    {5, 48, 40, 0, small_v4, XDP_DROP},       // udp.len > transport_len.
+    {5, 80, 60, 0, small_v4, XDP_DROP},       // Truncated frame.
+    {5, 48, 28, IP_MF, small_v4, XDP_DROP},   // First fragment: hidden, no ICMP.
+    {5, 48, 28, 24 / 8, small_v4, XDP_PASS},  // Non-initial fragment: no UDP header.
+  };
+  for (size_t i = 0; i < sizeof_array(v4_edge); i++) {
+    skel->bss->icmp_last_tstamp = 0;
+    v4.ip.ihl = v4_edge[i].ihl;
+    v4.ip.tot_len = htons(v4_edge[i].tot_len);
+    v4.udp.len = htons(v4_edge[i].udp_len);
+    v4.ip.frag_off = htons(v4_edge[i].frag_off);
+    opts.data_size_in = v4_edge[i].size_in;
+    assert(bpf_prog_test_run_opts(ingress, &opts) == 0);
+    assert(opts.retval == v4_edge[i].expected && ring_buffer__consume(rb) == 0 && icmp_events == 2);
+  }
+  v4.ip.ihl = 5;
+  v4.ip.tot_len = htons(sizeof(v4.ip) + sizeof(v4.udp) + 20);
+  v4.udp.len = htons(sizeof(v4.udp) + 20);
+  v4.ip.frag_off = 0;
+  opts.data_size_in = small_v4;
+
+  // RFC 1122 address guards: drop silently for L2 multicast/broadcast and non-unicast IPs.
+  assert(bpf_map_update_elem(whitelist_fd, &f_remote, &info, BPF_ANY) == 0);
+  v4.eth.h_dest[0] = 0xff;
+  skel->bss->icmp_last_tstamp = 0;
+  assert(bpf_prog_test_run_opts(ingress, &opts) == 0);
+  assert(opts.retval == XDP_DROP && ring_buffer__consume(rb) == 0 && icmp_events == 2);
+  v4.eth.h_dest[0] = 0x00;
+
+  const __be32 bad_dsts[] = {inet_addr("224.0.0.1"), inet_addr("255.255.255.255")};
+  for (size_t i = 0; i < sizeof_array(bad_dsts); i++) {
+    v4.ip.daddr = bad_dsts[i];
+    skel->bss->icmp_last_tstamp = 0;
+    assert(bpf_prog_test_run_opts(ingress, &opts) == 0);
+    assert(opts.retval == XDP_DROP && ring_buffer__consume(rb) == 0 && icmp_events == 2);
+  }
+  v4.ip.daddr = key->local.s6_addr32[3];
+  const __be32 bad_srcs[] = {inet_addr("0.0.0.0"), inet_addr("224.0.0.1")};
+  for (size_t i = 0; i < sizeof_array(bad_srcs); i++) {
+    v4.ip.saddr = bad_srcs[i];
+    skel->bss->icmp_last_tstamp = 0;
+    assert(bpf_prog_test_run_opts(ingress, &opts) == 0);
+    assert(opts.retval == XDP_DROP && ring_buffer__consume(rb) == 0 && icmp_events == 2);
+  }
+  assert(bpf_map_delete_elem(whitelist_fd, &f_remote) == 0);
+
+  // IPv6 incoming UDP: pass, drop, ICMP quote cap, fragments, and multicast/unspecified guards.
+  struct conn_tuple key6 = {.local_port = 12001, .remote_port = 12002};
+  assert(inet_pton(AF_INET6, "2001:db8::1", &key6.local) == 1);
+  assert(inet_pton(AF_INET6, "2001:db8::2", &key6.remote) == 1);
+  struct filter f6_local = {.origin = O_LOCAL, .ip = key6.local, .port = key6.local_port};
+  struct filter f6_remote = {.origin = O_REMOTE, .ip = key6.remote, .port = key6.remote_port};
+  assert(bpf_map_update_elem(whitelist_fd, &f6_local, &info, BPF_ANY) == 0);
+
+  struct {
+    struct ethhdr eth;
+    struct ipv6hdr ip;
+    struct udphdr udp;
+    __u8 data[1400];
+  } __attribute__((packed)) v6 = {
+    .eth.h_proto = htons(ETH_P_IPV6),
+    .ip = {.version = 6,
+           .payload_len = htons(sizeof(struct udphdr) + 1400),
+           .nexthdr = IPPROTO_UDP,
+           .saddr = key6.remote,
+           .daddr = key6.local},
+    .udp = {.source = htons(key6.remote_port),
+            .dest = htons(key6.local_port),
+            .len = htons(sizeof(struct udphdr) + 1400)},
+  };
+  for (size_t i = 0; i < sizeof(v6.data); i++) v6.data[i] = (i * 3) & 0xff;
+  LIBBPF_OPTS(bpf_test_run_opts, opts6, .data_in = &v6, .data_size_in = sizeof(v6));
+  skel->bss->icmp_last_tstamp = 0;
+  assert(bpf_prog_test_run_opts(ingress, &opts6) == 0);
+  assert(opts6.retval == XDP_DROP && ring_buffer__consume(rb) == 1 && icmp_events == 3);
+  assert(memcmp(&last_icmp_conn, &key6, sizeof(key6)) == 0);
+  assert(last_icmp_len == ICMPV6_MAX_QUOTE);
+  assert(memcmp(last_icmp_quote, &v6.ip, ICMPV6_MAX_QUOTE) == 0);
+
+  // IPv6 offset-0 fragment with UDP is dropped silently; non-initial fragment passes.
+  struct {
+    struct ethhdr eth;
+    struct ipv6hdr ip;
+    __u8 frag[8];
+    struct udphdr udp;
+    __u8 data[16];
+  } __attribute__((packed)) v6_frag = {
+    .eth.h_proto = htons(ETH_P_IPV6),
+    .ip = {.version = 6,
+           .payload_len = htons(sizeof(v6_frag.frag) + sizeof(v6_frag.udp) + sizeof(v6_frag.data)),
+           .nexthdr = IPPROTO_FRAGMENT,
+           .saddr = key6.remote,
+           .daddr = key6.local},
+    .frag = {IPPROTO_UDP, 0, 0, 1, 0, 0, 0, 1},  // offset=0, M=1
+    .udp = {.source = htons(key6.remote_port),
+            .dest = htons(key6.local_port),
+            .len = htons(sizeof(v6_frag.udp) + sizeof(v6_frag.data))},
+  };
+  LIBBPF_OPTS(bpf_test_run_opts, frag6_opts, .data_in = &v6_frag, .data_size_in = sizeof(v6_frag));
+  skel->bss->icmp_last_tstamp = 0;
+  assert(bpf_prog_test_run_opts(ingress, &frag6_opts) == 0);
+  assert(frag6_opts.retval == XDP_DROP && ring_buffer__consume(rb) == 0 && icmp_events == 3);
+  v6_frag.frag[3] = 8;  // offset=1 (8 bytes), M=0
+  assert(bpf_prog_test_run_opts(ingress, &frag6_opts) == 0);
+  assert(frag6_opts.retval == XDP_PASS && ring_buffer__consume(rb) == 0 && icmp_events == 3);
+
+  // RFC 4443 address guards: multicast dst and unspecified src drop silently.
+  assert(bpf_map_update_elem(whitelist_fd, &f6_remote, &info, BPF_ANY) == 0);
+  assert(inet_pton(AF_INET6, "ff02::1", &v6.ip.daddr) == 1);
+  skel->bss->icmp_last_tstamp = 0;
+  assert(bpf_prog_test_run_opts(ingress, &opts6) == 0);
+  assert(opts6.retval == XDP_DROP && ring_buffer__consume(rb) == 0 && icmp_events == 3);
+  v6.ip.daddr = key6.local;
+  v6.ip.saddr = (struct in6_addr){};
+  skel->bss->icmp_last_tstamp = 0;
+  assert(bpf_prog_test_run_opts(ingress, &opts6) == 0);
+  assert(opts6.retval == XDP_DROP && ring_buffer__consume(rb) == 0 && icmp_events == 3);
+
+  // Restore original filter settings for subsequent tests.
+  assert(bpf_map_delete_elem(whitelist_fd, &f6_remote) == 0);
+  info.settings = DEFAULT_SETTINGS;
+  assert(bpf_map_update_elem(whitelist_fd, &f_local, &info, BPF_ANY) == 0);
+  assert(bpf_map_update_elem(whitelist_fd, &f6_local, &info, BPF_ANY) == 0);
+  skel->bss->icmp_last_tstamp = 0;
+}
+
 static void test_keepalive_acks(struct mimic_bpf* skel, const struct conn_tuple* key) {
   int fd = bpf_map__fd(skel->maps.mimic_conns);
   int ingress = bpf_program__fd(skel->progs.ingress_handler);
@@ -837,6 +1055,8 @@ int main(void) {
   test_ipv6_extensions(skel, whitelist_fd, 2, 7, false);
   test_ipv6_extensions(skel, whitelist_fd, 7, 15, false);
   puts("BPF IPv6 extension header and padding tests passed");
+  test_ingress_udp(skel, whitelist_fd, &key, rb);
+  puts("BPF incoming UDP handling tests passed");
   close(whitelist_fd);
   LIBBPF_OPTS(bpf_test_run_opts, opts, .data_in = &pkt,
               .data_size_in = offsetof(struct tcp_packet, data));
