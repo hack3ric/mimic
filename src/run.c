@@ -8,7 +8,10 @@
 #include <linux/tcp.h>
 #include <linux/types.h>
 #include <net/if.h>
+#include <netinet/icmp6.h>
 #include <netinet/in.h>
+#include <netinet/ip.h>
+#include <netinet/ip_icmp.h>
 #include <signal.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -231,6 +234,56 @@ static inline int send_ctrl_packet(struct conn_tuple* conn, __be32 flags, __u32 
   return handle_send_ctrl_packet(&s, iface);
 }
 
+static int handle_send_icmp_unreach(struct conn_tuple* conn, const __u8* data, __u16 len,
+                                    struct interface iface) {
+  int family = ip_proto(&conn->local);
+  int proto = family == AF_INET ? IPPROTO_ICMP : IPPROTO_ICMPV6;
+  size_t hdr_len = family == AF_INET ? sizeof(struct icmphdr) : sizeof(struct icmp6_hdr);
+  size_t max_quote = family == AF_INET ? ICMPV4_MAX_QUOTE : ICMPV6_MAX_QUOTE;
+  if (len == 0 || len > max_quote) return -EINVAL;
+
+  int sk raii(closep) = try_e(socket(family, SOCK_RAW | SOCK_NONBLOCK, proto));
+
+  int level = family == AF_INET ? SOL_IP : SOL_IPV6;
+  int opt = family == AF_INET ? IP_FREEBIND : IPV6_FREEBIND;
+  int yes = 1;
+  try_e(setsockopt(sk, level, opt, &yes, sizeof(yes)), _("failed to set IP free bind: %s"), strret);
+  if (family == AF_INET) {
+    int tos = IPTOS_PREC_INTERNETCONTROL;
+    try_e(setsockopt(sk, SOL_IP, IP_TOS, &tos, sizeof(tos)), _("failed to set IP TOS: %s"), strret);
+  }
+
+  struct sockaddr_storage saddr, daddr;
+  conn_tuple_to_addrs(conn, iface.index, &saddr, &daddr);
+  try_e(bind(sk, (struct sockaddr*)&saddr, sizeof(saddr)), _("failed to bind: %s"), strret);
+
+  size_t buf_len = hdr_len + len;
+  union {
+    struct icmphdr icmp;
+    struct icmp6_hdr icmp6;
+    __u8 raw[sizeof(struct icmp6_hdr) + ICMPV6_MAX_QUOTE];
+  } pkt;
+  if (family == AF_INET) {
+    pkt.icmp = (struct icmphdr){
+      .type = ICMP_DEST_UNREACH,
+      .code = ICMP_PORT_UNREACH,
+    };
+    memcpy(pkt.raw + sizeof(pkt.icmp), data, len);
+    pkt.icmp.checksum = htons(csum_fold(calc_csum(pkt.raw, buf_len)));
+  } else {
+    pkt.icmp6 = (struct icmp6_hdr){
+      .icmp6_type = ICMP6_DST_UNREACH,
+      .icmp6_code = ICMP6_DST_UNREACH_NOPORT,
+    };
+    memcpy(pkt.raw + sizeof(pkt.icmp6), data, len);
+  }
+
+  try_e(sendto(sk, pkt.raw, buf_len, 0, (struct sockaddr*)&daddr, sizeof(daddr)),
+        _("failed to send: %s"), strret);
+  log_conn(LOG_TRACE, conn, _("sent ICMP port unreachable (%u bytes)"), len);
+  return 0;
+}
+
 static int store_packet(struct bpf_map* conns, int update_fd, struct conn_tuple* conn_key,
                         const char* data, __u16 len) {
   int retcode = 0;
@@ -318,6 +371,7 @@ static bool discard_rb_event(const struct handle_rb_event_ctx* ctx, const struct
   switch (item->type) {
     case RB_ITEM_SEND_OPTIONS: key = &item->send_options.conn; break;
     case RB_ITEM_STORE_PACKET: key = &item->store_packet.conn_key; break;
+    case RB_ITEM_SEND_ICMP_UNREACH: key = &item->icmp_unreach.conn_key; break;
     case RB_ITEM_CONSUME_PKTBUF:
       if (!item->pktbuf) return false;
       key = &((struct packet_buf*)(uintptr_t)item->pktbuf)->conn;
@@ -373,6 +427,12 @@ static int handle_rb_event(void* data_ctx, void* data, size_t data_sz) {
     case RB_ITEM_FREE_PKTBUF:
       name = N_("freeing packet buffer");
       packet_buf_free((struct packet_buf*)(uintptr_t)item->pktbuf);
+      break;
+    case RB_ITEM_SEND_ICMP_UNREACH:
+      name = N_("sending ICMP port unreachable");
+      if (item->icmp_unreach.len > data_sz - sizeof(*item)) break;
+      ret = handle_send_icmp_unreach(&item->icmp_unreach.conn_key, (const __u8*)(item + 1),
+                                     item->icmp_unreach.len, ctx->iface);
       break;
     default:
       name = N_("handling unknown ring buffer item");

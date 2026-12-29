@@ -65,10 +65,24 @@ int __wrap_bpf_map__lookup_elem(const struct bpf_map* map, const void* key, size
 static bool ack_before_update;
 static unsigned int sends;
 static struct tcphdr* capture_rst;
+static struct {
+  bool active;
+  int domain, protocol, tos;
+  bool freebind;
+  struct sockaddr_storage bound, dest;
+  __u8 buf[sizeof(struct icmp6_hdr) + ICMPV6_MAX_QUOTE];
+  size_t len;
+} capture_icmp;
 
 int __wrap_socket(int domain, int type, int protocol) {
-  UNUSED(domain);
   UNUSED(type);
+  if (capture_icmp.active) {
+    assert(protocol == IPPROTO_ICMP || protocol == IPPROTO_ICMPV6);
+    capture_icmp.domain = domain;
+    capture_icmp.protocol = protocol;
+    sends++;
+    return dup(STDERR_FILENO);
+  }
   assert(protocol == IPPROTO_TCP);
   sends++;
   if (capture_rst) return dup(STDERR_FILENO);
@@ -78,17 +92,22 @@ int __wrap_socket(int domain, int type, int protocol) {
 
 int __wrap_setsockopt(int fd, int level, int opt, const void* value, socklen_t len) {
   UNUSED(fd);
-  UNUSED(level);
-  UNUSED(opt);
-  UNUSED(value);
-  UNUSED(len);
+  if (capture_icmp.active) {
+    assert(len == sizeof(int));
+    if ((level == SOL_IP && opt == IP_FREEBIND) || (level == SOL_IPV6 && opt == IPV6_FREEBIND))
+      capture_icmp.freebind = *(const int*)value != 0;
+    else if (level == SOL_IP && opt == IP_TOS)
+      capture_icmp.tos = *(const int*)value;
+  }
   return 0;
 }
 
 int __wrap_bind(int fd, const struct sockaddr* addr, socklen_t len) {
   UNUSED(fd);
-  UNUSED(addr);
-  UNUSED(len);
+  if (capture_icmp.active) {
+    assert(len <= sizeof(capture_icmp.bound));
+    memcpy(&capture_icmp.bound, addr, len);
+  }
   return 0;
 }
 
@@ -96,8 +115,14 @@ ssize_t __wrap_sendto(int fd, const void* buf, size_t len, int flags, const stru
                       socklen_t addr_len) {
   UNUSED(fd);
   UNUSED(flags);
-  UNUSED(addr);
-  UNUSED(addr_len);
+  if (capture_icmp.active) {
+    assert(len <= sizeof(capture_icmp.buf) && addr_len <= sizeof(capture_icmp.dest));
+    memcpy(capture_icmp.buf, buf, len);
+    capture_icmp.len = len;
+    memcpy(&capture_icmp.dest, addr, addr_len);
+    capture_icmp.active = false;
+    return len;
+  }
   assert(capture_rst && len == sizeof(*capture_rst));
   memcpy(capture_rst, buf, len);
   capture_rst = NULL;
@@ -454,6 +479,80 @@ static void test_ring_buffer_events(void) {
   assert(allocations == 0);
 }
 
+static void test_send_icmp_unreach(void) {
+  struct whitelist active = WHITELIST_INIT;
+  struct handle_rb_event_ctx ctx = {.iface = loopback, .active = &active};
+  struct {
+    struct rb_item item;
+    __u8 quote[ICMPV6_MAX_QUOTE];
+  } event = {.item.type = RB_ITEM_SEND_ICMP_UNREACH};
+
+  // IPv4 ICMP Port Unreachable with odd quoted length exercises checksum folding and IP_TOS.
+  struct conn_tuple v4 = {
+    .local = ipv4_mapped(inet_addr("192.0.2.1")),
+    .remote = ipv4_mapped(inet_addr("192.0.2.2")),
+    .local_port = 1234,
+    .remote_port = 42,
+  };
+  event.item.icmp_unreach.conn_key = v4;
+  event.item.icmp_unreach.len = 29;
+  for (size_t i = 0; i < 29; i++) event.quote[i] = i + 1;
+
+  sends = 0;
+  memset(&capture_icmp, 0, sizeof(capture_icmp));
+  capture_icmp.active = true;
+  assert(handle_rb_event(&ctx, &event, sizeof(event.item) + 29) == 0);
+  assert(!capture_icmp.active && sends == 1);
+  assert(capture_icmp.domain == AF_INET && capture_icmp.protocol == IPPROTO_ICMP);
+  assert(capture_icmp.freebind && capture_icmp.tos == IPTOS_PREC_INTERNETCONTROL);
+  assert(((struct sockaddr_in*)&capture_icmp.bound)->sin_addr.s_addr == v4.local.s6_addr32[3]);
+  assert(((struct sockaddr_in*)&capture_icmp.dest)->sin_addr.s_addr == v4.remote.s6_addr32[3]);
+  assert(capture_icmp.len == sizeof(struct icmphdr) + 29);
+  struct icmphdr* icmp = (struct icmphdr*)capture_icmp.buf;
+  assert(icmp->type == ICMP_DEST_UNREACH && icmp->code == ICMP_PORT_UNREACH && !icmp->un.gateway);
+  assert(csum_fold(calc_csum(capture_icmp.buf, capture_icmp.len)) == 0);
+  assert(memcmp(capture_icmp.buf + sizeof(*icmp), event.quote, 29) == 0);
+
+  // IPv6 link-local ICMPv6 Port Unreachable preserves scope ID and leaves checksum to the kernel.
+  struct conn_tuple v6 = {.local_port = 1234, .remote_port = 42};
+  assert(inet_pton(AF_INET6, "fe80::1", &v6.local) == 1);
+  assert(inet_pton(AF_INET6, "fe80::2", &v6.remote) == 1);
+  event.item.icmp_unreach.conn_key = v6;
+  event.item.icmp_unreach.len = 48;
+  for (size_t i = 0; i < 48; i++) event.quote[i] = 0xa0 + i;
+
+  memset(&capture_icmp, 0, sizeof(capture_icmp));
+  capture_icmp.active = true;
+  assert(handle_rb_event(&ctx, &event, sizeof(event.item) + 48) == 0);
+  assert(!capture_icmp.active && sends == 2);
+  assert(capture_icmp.domain == AF_INET6 && capture_icmp.protocol == IPPROTO_ICMPV6);
+  assert(capture_icmp.freebind && capture_icmp.tos == 0);
+  struct sockaddr_in6* sa6 = (struct sockaddr_in6*)&capture_icmp.bound;
+  struct sockaddr_in6* da6 = (struct sockaddr_in6*)&capture_icmp.dest;
+  assert(memcmp(&sa6->sin6_addr, &v6.local, sizeof(v6.local)) == 0 &&
+         sa6->sin6_scope_id == (unsigned int)loopback.index);
+  assert(memcmp(&da6->sin6_addr, &v6.remote, sizeof(v6.remote)) == 0 &&
+         da6->sin6_scope_id == (unsigned int)loopback.index);
+  assert(capture_icmp.len == sizeof(struct icmp6_hdr) + 48);
+  struct icmp6_hdr* icmp6 = (struct icmp6_hdr*)capture_icmp.buf;
+  assert(icmp6->icmp6_type == ICMP6_DST_UNREACH && icmp6->icmp6_code == ICMP6_DST_UNREACH_NOPORT &&
+         icmp6->icmp6_cksum == 0 && icmp6->icmp6_data32[0] == 0);
+  assert(memcmp(capture_icmp.buf + sizeof(*icmp6), event.quote, 48) == 0);
+
+  // Reject invalid quote lengths, truncated ring items, unmatched filters, and shutdown.
+  assert(handle_send_icmp_unreach(&v4, event.quote, 0, loopback) == -EINVAL);
+  assert(handle_send_icmp_unreach(&v4, event.quote, ICMPV4_MAX_QUOTE + 1, loopback) == -EINVAL);
+  assert(handle_send_icmp_unreach(&v6, event.quote, ICMPV6_MAX_QUOTE + 1, loopback) == -EINVAL);
+  assert(handle_rb_event(&ctx, &event, sizeof(event.item) + 47) == 0 && sends == 2);
+  event.item.icmp_unreach.conn_key.remote_port = 99;
+  assert(discard_rb_event(&ctx, &event.item));
+  assert(handle_rb_event(&ctx, &event, sizeof(event.item) + 48) == 0 && sends == 2);
+  event.item.icmp_unreach.conn_key.remote_port = 42;
+  ctx.stopping = true;
+  assert(discard_rb_event(&ctx, &event.item));
+  assert(handle_rb_event(&ctx, &event, sizeof(event.item) + 48) == 0 && sends == 2);
+}
+
 int main(void) {
   log_set_verbosity(-1);
   test_packet_allocations();
@@ -463,6 +562,7 @@ int main(void) {
   test_timer_deadlines();
   test_reset_sequence();
   test_ring_buffer_events();
+  test_send_icmp_unreach();
   test_retire_unmatched();
   test_packet_limits(sizeof(packet));  // Packet count limits
   test_packet_limits(8192);            // Byte limits
