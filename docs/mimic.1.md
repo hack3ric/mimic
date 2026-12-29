@@ -50,6 +50,9 @@
 `-W, --max-window`
 : Always use maximum window size in TCP packets.
 
+`-u, --ingress-udp=ACTION`
+: Controls how incoming UDP packets matching a filter are handled: `pass` forwards them to the kernel unchanged, `drop` (default) drops them silently, and `icmp` drops them and replies with an ICMP/ICMPv6 Port Unreachable message (rate-limited to 1/s).
+
 `-F, --file=PATH`
 : Load configuration from file. Send SIGHUP to reload this file.
 
@@ -78,11 +81,11 @@ A filter is an entry of whitelist that looks like a key-value pair: `{origin}={i
 
 For IPv6, the IP field needs to be surrounded by square brackets: `local=[2001:db8::cafe]:7000`. This means packets originated from or sending to the local machine using that IP and port is processed.
 
-Additionally, settings that overrides global ones can be appended to the back of a filter, such as padding as well as handshake and keepalive parameters (see [**Handshake and Keepalive Parameters**](#handshake-and-keepalive-parameters)):
+Additionally, settings that overrides global ones can be appended to the back of a filter, such as `padding`, `max_window`, `ingress_udp`, as well as handshake and keepalive parameters (see [**Handshake and Keepalive Parameters**](#handshake-and-keepalive-parameters)):
 
     local=[fd42:d42:d42:d42::1]:20001,keepalive=60:1:3:1000
     remote=169.254.42.1:11451,handshake=3:3,keepalive=:1::
-    local=192.0.2.1:4242,padding=8
+    local=192.0.2.1:4242,padding=8,ingress_udp=icmp
 
 ### Handshake and Keepalive Parameters
 
@@ -138,7 +141,7 @@ Each reload starts with the original command-line options. File settings overrid
 
 * An empty file removes all file-defined settings and filters. A missing, unreadable or invalid file leaves the previous configuration in effect.
 * A connection keeps its settings while it is established or handshaking and either endpoint still matches. Removing its last matching filter closes the connection.
-* New handshakes use the updated `handshake`, `keepalive`, `padding` and `max_window` values. Changes to `log.verbosity` take effect immediately.
+* New handshakes use the updated `handshake`, `keepalive`, `padding` and `max_window` values. Changes to `log.verbosity` and `ingress_udp` take effect immediately.
 * Mimic warns and ignores changes to `link_type`, `xdp_mode` and `use_libxdp` during reload. Restart Mimic to apply them.
 
 ### Available Configuration Keys
@@ -146,7 +149,7 @@ Each reload starts with the original command-line options. File settings overrid
 `log.verbosity`
 : Controls how much information should be printed. Log level equal to or higher (in number) than log verbosity will be discarded. Both number and string matching log levels are accepted. Number must be greater than or equal to 0. Defaults to info (2). Available levels are: 0 - error (cannot be discarded), 1 - warn, 2 - info, 3 - debug, 4 - trace.
 
-`link_type`, `xdp_mode`, `use_libxdp`, `handshake`, `keepalive`, `padding`, `max_window`
+`link_type`, `xdp_mode`, `use_libxdp`, `handshake`, `keepalive`, `padding`, `max_window`, `ingress_udp`
 : See [**OPTIONS**](#options).
 
 `filter`

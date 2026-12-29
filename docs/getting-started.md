@@ -67,6 +67,47 @@ See [mimic(1)](mimic.1.md) for more information on command-line options and deta
 
 Mimic not only mangles packets from UDP to TCP transparently using eBPF, but also sends out control packets e.g. SYN and keepalive, using Linux's raw(7) socket. As TC eBPF happens after netfilter's output hook, and XDP before input hook, the former is recognized as UDP by netfilter. However, the latter is still regarded as TCP (as it really is). To make firewall work with Mimic, one should generally treat Mimic's traffic as *both TCP and UDP*. However this could vary in more complex setups.
 
+## Hiding UDP Traffic
+
+### Incoming UDP probes
+
+By default (`ingress_udp = drop`), Mimic silently drops incoming plain UDP packets that match a configured filter in XDP, so probes cannot reach the underlying UDP socket.
+
+To match Linux's default behavior on a closed port, set `ingress_udp = icmp` (globally or per filter). Mimic then drops matching incoming UDP packets and replies with ICMP / ICMPv6 Port Unreachable, rate-limited to 1/s. Set `ingress_udp = pass` if you need plain UDP traffic on a matched filter to pass through to the kernel unchanged.
+
+### Preventing outbound UDP leaks at startup
+
+Because netfilter's `OUTPUT` hook runs before TC egress while packets are still UDP, a local `OUTPUT` firewall rule cannot block unmasked UDP leaks without also blocking Mimic. Instead, order dependent UDP services after Mimic so Mimic is already attached before they transmit.
+
+#### systemd
+
+`mimic@<interface>.service` uses `Type=notify` and signals readiness only after its XDP program, TC egress program, and whitelist are active. Add a drop-in on any service that uses a Mimic-protected port (for example, `wg-quick@wg0.service` or a VPN/tunnel daemon):
+
+```console
+# systemctl edit wg-quick@wg0.service
+```
+
+```ini
+[Unit]
+After=mimic@eth0.service
+BindsTo=mimic@eth0.service
+```
+
+- `After=` ensures the UDP service starts only after `mimic@eth0.service` is ready, and stops *before* Mimic detaches during shutdown.
+- `BindsTo=` also stops the UDP service if `mimic@eth0.service` stops or exits unexpectedly, preventing plain UDP from leaking while Mimic is down. Use `Requires=` instead if you only want startup ordering and cascading restarts.
+
+> [!NOTE]
+> If you configure WireGuard as a `.netdev` inside `systemd-networkd`, both the physical interface (`eth0`) and the WireGuard tunnel belong to `systemd-networkd.service`, so ordering `systemd-networkd.service` after `mimic@eth0.service` creates a dependency cycle. Use `wg-quick@.service` or a separate tunnel unit when strict startup ordering is needed.
+
+#### Other init systems
+
+- **OpenWrt (`procd`):** Give Mimic's init script an earlier `START` priority and a later `STOP` priority than the UDP/VPN service, or bring the tunnel interface up after Mimic has started.
+- **OpenRC:** Add `rc_need="mimic.eth0"` to `/etc/conf.d/<service>` (or `need mimic.eth0` / `after mimic.eth0` in the service's `depend()` function).
+
+#### Defense in depth
+
+For guaranteed protection even if Mimic crashes or is stopped manually, place a firewall rule or cloud security group *outside* the host (on an upstream router or cloud network) that allows only TCP and blocks UDP on the Mimic port.
+
 ## Notes on XDP Native Mode
 
 Some network drivers, like Intel's e1000, igb, igc and Nvidia (Mellanox)'s mlx4, mlx5 have XDP offload function, running XDP programs in their drivers (native mode) in contrast to running in the Linux kernel (skb mode). However, one may exhibit unstable traffic when using Mimic on such drivers (especially Intel ones). I encountered several times on my router with Intel i225 NIC (igc driver), but none on another one using Realtek R8111 (r8169 driver), which does not support native mode and always falls back to skb mode. If you encounter sudden traffic loss, you may want to specify `xdp_mode = skb` in your configuration file, or pass `--xdp-mode skb` as arguments when running Mimic.
