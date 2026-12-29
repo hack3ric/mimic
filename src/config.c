@@ -162,6 +162,18 @@ int parse_padding(const char* str, __s16* padding) {
   return 0;
 }
 
+int parse_ingress_udp(const char* str, __s16* action) {
+  if (strcmp(str, "pass") == 0)
+    *action = INGRESS_UDP_PASS;
+  else if (strcmp(str, "drop") == 0)
+    *action = INGRESS_UDP_DROP;
+  else if (strcmp(str, "icmp") == 0)
+    *action = INGRESS_UDP_ICMP;
+  else
+    ret(-EINVAL, _("invalid ingress UDP action: '%s'"), str);
+  return 0;
+}
+
 static int parse_setting(const char* k, char* v, struct filter_settings* settings) {
   if (strcmp("handshake", k) == 0)
     try(parse_handshake(v, &settings->handshake));
@@ -171,6 +183,8 @@ static int parse_setting(const char* k, char* v, struct filter_settings* setting
     try(parse_padding(v, &settings->padding));
   else if (strcmp("max_window", k) == 0)
     try(parse_bool(v, &settings->max_window));
+  else if (strcmp("ingress_udp", k) == 0)
+    try(parse_ingress_udp(v, &settings->ingress_udp));
   else
     return 0;
   return 1;

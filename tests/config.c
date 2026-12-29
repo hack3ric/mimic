@@ -93,20 +93,29 @@ int main(int argc, char** argv) {
   assert(!log_enabled(LOG_ERROR));
   struct run_args base raii(run_args_destroy) = {
     .file = path, .gsettings = DEFAULT_SETTINGS, .verbosity = LOG_WARN};
+  assert(base.gsettings.ingress_udp == INGRESS_UDP_DROP);
   base.gsettings.padding = 3;
+  base.gsettings.ingress_udp = INGRESS_UDP_PASS;
   char filter[] = "local=0.0.0.0:1000,keepalive=:5::";
   assert(parse_filter(filter, &base.filters, &base.wildcard_count) == 1);
 
   replace_file(path,
-               "  # indented comment\r\n   \t \r\npadding=8\r\nlog.verbosity=trace\r\n"
-               "keepalive=30:::\r\nfilter=remote=127.0.0.1:2000\r\n");
+               "  # indented comment\r\n   \t \r\npadding=8\r\ningress_udp=icmp\r\n"
+               "log.verbosity=trace\r\nkeepalive=30:::\r\n"
+               "filter=remote=127.0.0.1:2000,ingress_udp=pass\r\n");
   struct run_args first raii(run_args_destroy) = {};
   assert(load_config(&base, &first, true) == 0);
   assert(first.verbosity == LOG_TRACE && log_get_verbosity() == -1);
   assert(first.wildcard_count == 1 && first.filters.head != base.filters.head);
   assert(first.filters.head->next == first.filters.tail && first.filters.tail->filter.port == 2000);
   assert(first.filters.head->info.settings.padding == 8);
+  assert(first.filters.head->info.settings.ingress_udp == INGRESS_UDP_ICMP);
+  assert(first.filters.tail->info.settings.ingress_udp == INGRESS_UDP_PASS);
   assert(first.filters.head->info.settings.k.t == 30 && first.filters.head->info.settings.k.i == 5);
+
+  replace_file(path, "ingress_udp=reject\n");
+  struct run_args bad_udp raii(run_args_destroy) = {};
+  assert(load_config(&base, &bad_udp, false) == -EINVAL);
 
   replace_file(path, "padding=99999999999999999999999\n");
   struct run_args overflow raii(run_args_destroy) = {};
@@ -122,8 +131,10 @@ int main(int argc, char** argv) {
   assert(load_config(&base, &next, false) == 0);
   assert(next.verbosity == LOG_WARN && next.filters.head == next.filters.tail);
   assert(next.filters.head->info.settings.padding == 3);
+  assert(next.filters.head->info.settings.ingress_udp == INGRESS_UDP_PASS);
   assert(next.filters.head->info.settings.k.t == DEFAULT_SETTINGS.k.t);
-  assert(base.filters.head->info.settings.padding == -1 && !base.filters.head->next);
+  assert(base.filters.head->info.settings.padding == -1 &&
+         base.filters.head->info.settings.ingress_udp == -1 && !base.filters.head->next);
 
   assert(unlink(path) == 0);
   run_args_destroy(&next);

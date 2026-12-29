@@ -64,6 +64,9 @@ static const struct argp_option options[] = {
   {"padding", 'p', N_("bytes"), 0,
    N_("Padding size appended to each packet. Pass 'random' to use random padding."), 2},
   {"max-window", 'W', NULL, 0, N_("Always use maximum window size in TCP packets"), 2},
+  {"ingress-udp", 'u', N_("ACTION"), 0,
+   N_("How to handle incoming UDP packets matching filters: 'pass', 'drop' (default) or 'icmp'"),
+   2},
   {"file", 'F', N_("PATH"), 0, N_("Load configuration from file"), 3},
   {"check", 0xffff, NULL, 0, N_("Check if Mimic could be deployed, and exit"), 4},
   {},
@@ -88,6 +91,7 @@ static inline error_t args_parse_opt(int key, char* arg, struct argp_state* stat
     case 'k': try(parse_keepalive(arg, &args->gsettings.keepalive)); break;
     case 'p': try(parse_padding(arg, &args->gsettings.padding)); break;
     case 'W': args->gsettings.max_window = true; break;
+    case 'u': try(parse_ingress_udp(arg, &args->gsettings.ingress_udp)); break;
     case 'F': args->file = arg; break;
     case 0xffff: args->check = true; break;
     case ARGP_KEY_ARG:

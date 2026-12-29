@@ -84,6 +84,7 @@ int show_overview(int ifindex, enum link_type link_type, int whitelist_fd,
   else if (gs->padding)
     fprintf(out, _(", padding %d"), gs->padding);
   if (gs->max_window) fprintf(out, _(", max window"));
+  fprintf(out, _(", ingress udp %s"), ingress_udp_str(gs->ingress_udp));
   fprintf(out, "\n");
 
   char buf[FILTER_FMT_MAX_LEN];
@@ -124,6 +125,8 @@ int show_overview(int ifindex, enum link_type link_type, int whitelist_fd,
     }
     if (a->max_window != b->max_window)
       fprintf(out, _(",max_window=%s"), info.settings.max_window ? "true" : "false");
+    if (a->ingress_udp != b->ingress_udp)
+      fprintf(out, _(",ingress_udp=%s"), ingress_udp_str(info.settings.ingress_udp));
     if (strlen(info.host) != 0) fprintf(out, _(" %s(resolved from %s)"), RESET GRAY, info.host);
     fprintf(out, RESET "\n");
   }

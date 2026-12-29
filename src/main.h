@@ -73,6 +73,7 @@ int parse_link_type(const char* str, enum link_type* link);
 int parse_handshake(char* str, struct filter_handshake* h);
 int parse_keepalive(char* str, struct filter_keepalive* k);
 int parse_padding(const char* str, __s16* padding);
+int parse_ingress_udp(const char* str, __s16* action);
 int parse_filter(char* filter_str, struct filter_list* list, unsigned int* wildcard_count);
 int parse_xdp_mode(const char* mode);
 void run_args_destroy(struct run_args* args);

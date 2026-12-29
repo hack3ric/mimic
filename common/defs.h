@@ -280,6 +280,21 @@ struct filter {
   struct in6_addr ip;
 };
 
+enum ingress_udp {
+  INGRESS_UDP_PASS,
+  INGRESS_UDP_DROP,
+  INGRESS_UDP_ICMP,
+};
+
+static inline const char* ingress_udp_str(enum ingress_udp action) {
+  switch (action) {
+    case INGRESS_UDP_PASS: return "pass";
+    case INGRESS_UDP_DROP: return "drop";
+    case INGRESS_UDP_ICMP: return "icmp";
+    default: return "(unknown)";
+  }
+}
+
 // clang-format off
 struct filter_settings {
   union {
@@ -300,8 +315,9 @@ struct filter_settings {
       } keepalive, k; };
       __s16 padding;
       __s16 max_window;
+      __s16 ingress_udp;
     };
-    __s16 array[8];
+    __s16 array[9];
   };
 };
 // clang-format on
@@ -320,10 +336,11 @@ static const struct filter_settings DEFAULT_SETTINGS = {
   .keepalive.array = {180, 10, 3, 600},
   .padding = 0,
   .max_window = false,
+  .ingress_udp = INGRESS_UDP_DROP,
 };
 
 static const struct filter_settings FALLBACK_SETTINGS = {
-  .array = {-1, -1, -1, -1, -1, -1, -1, -1},
+  .array = {-1, -1, -1, -1, -1, -1, -1, -1, -1},
 };
 
 static inline void filter_settings_apply(struct filter_settings* local,
@@ -505,13 +522,13 @@ struct rb_item {
 // Map keys and values, ring buffer records and the .bss section must match.
 ASSERT_LAYOUT(struct filter, 20, 4);
 ASSERT_OFFSET(struct filter, ip, 4);
-ASSERT_LAYOUT(struct filter_settings, 16, 2);
-ASSERT_LAYOUT(struct filter_info, 144, 2);
+ASSERT_LAYOUT(struct filter_settings, 18, 2);
+ASSERT_LAYOUT(struct filter_info, 146, 2);
 ASSERT_OFFSET(struct filter_info, settings, 128);
 ASSERT_LAYOUT(struct conn_tuple, 36, 4);
 ASSERT_LAYOUT(struct connection, 104, 8);
 ASSERT_OFFSET(struct connection, settings, 28);
-ASSERT_OFFSET(struct connection, peer_ack_seq, 48);
+ASSERT_OFFSET(struct connection, peer_ack_seq, 52);
 ASSERT_OFFSET(struct connection, retry_tstamp, 56);
 ASSERT_OFFSET(struct connection, pktbuf, 88);
 ASSERT_OFFSET(struct connection, peer_isn, 100);
