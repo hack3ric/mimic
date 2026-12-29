@@ -23,8 +23,8 @@ static inline int mangle_data(struct __sk_buff* skb, __u32 offset, __u32 padding
   }
 
   if (padding_len > 0) {
-    padding_len = nonzero_len(padding_len);
     padding_len = min(padding_len, (__u32)MAX_PADDING_LEN);
+    padding_len = nonzero_len(padding_len);
 
     for (size_t i = 0; i < (padding_len + 3) / 4; i++) buf[i] = bpf_get_prandom_u32();
     try_shot(bpf_skb_store_bytes(skb, offset + TCP_UDP_HEADER_DIFF, buf, padding_len, 0));
